@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { GraduationCap, Sparkles, AlertCircle } from "lucide-react";
 import { useAuth } from "../../Context/AuthContext";
@@ -7,10 +7,14 @@ const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export default function AuthCallback() {
   const [error, setError] = useState(null);
+  const hasProcessed = useRef(false);
   const navigate = useNavigate();
   const { setUser } = useAuth();
 
   useEffect(() => {
+    if (hasProcessed.current) return;
+    hasProcessed.current = true;
+
     async function processOAuthCallback() {
       try {
         // 1. Extract hash fragment or search params
