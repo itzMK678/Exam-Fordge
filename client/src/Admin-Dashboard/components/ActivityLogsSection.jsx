@@ -1,11 +1,9 @@
 import { useState, useEffect } from "react";
 import {
-  ShieldAlert,
-  Search,
-  Filter,
+  
   ChevronLeft,
   ChevronRight,
-  Clock,
+  
   Loader2,
 } from "lucide-react";
 
@@ -19,34 +17,49 @@ export default function ActivityLogsSection() {
   const [actionFilter, setActionFilter] = useState("all");
   const [loading, setLoading] = useState(true);
 
+ useEffect(() => {
+  const controller = new AbortController();
+
   const fetchLogs = async () => {
     try {
-      setLoading(true);
       const query = new URLSearchParams({
         action: actionFilter,
         page: String(page),
         limit: "15",
       });
 
-      const res = await fetch(`${API_URL}/api/admin/logs?${query.toString()}`, {
-        credentials: "include",
-      });
+      const res = await fetch(
+        `${API_URL}/api/admin/logs?${query.toString()}`,
+        {
+          credentials: "include",
+          signal: controller.signal,
+        }
+      );
+
       const data = await res.json();
-      if (res.ok) {
-        setLogs(data.logs || []);
-        setTotal(data.total || 0);
-        setTotalPages(data.totalPages || 1);
+
+      if (!res.ok) {
+        throw new Error(data.message || "Failed to fetch activity logs");
       }
+
+      setLogs(data.logs || []);
+      setTotal(data.total || 0);
+      setTotalPages(data.totalPages || 1);
     } catch (err) {
-      console.warn("Logs error:", err);
+      if (err.name !== "AbortError") {
+        console.warn("Logs error:", err);
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
-  useEffect(() => {
-    fetchLogs();
-  }, [page, actionFilter]);
+  fetchLogs();
+
+  return () => controller.abort();
+}, [page, actionFilter]);
 
   const getActionBadge = (action = "") => {
     if (action.includes("DELETE")) return "bg-rose-50 text-rose-700 border-rose-200";

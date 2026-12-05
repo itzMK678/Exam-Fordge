@@ -3,13 +3,12 @@ import {
   Cpu,
   Zap,
   Clock,
-  AlertCircle,
+  
   CheckCircle2,
   RefreshCw,
   Search,
   Loader2,
-  Activity,
-  Layers,
+  
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
@@ -20,28 +19,32 @@ export default function AIMonitoringSection() {
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState("");
 
-  const fetchAIStats = async () => {
-    try {
+  const fetchAIStats = async (isManualRefresh = false) => {
+  try {
+    if (isManualRefresh) {
       setRefreshing(true);
-      const res = await fetch(`${API_URL}/api/admin/ai/stats`, {
-        credentials: "include",
-      });
-      const json = await res.json();
-      if (res.ok) {
-        setData(json.data);
-      }
-    } catch (err) {
-      console.warn("AI stats error:", err);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
     }
-  };
 
-  useEffect(() => {
-    fetchAIStats();
-  }, []);
+    const res = await fetch(`${API_URL}/api/admin/ai/stats`, {
+      credentials: "include",
+    });
 
+    const json = await res.json();
+
+    if (res.ok) {
+      setData(json.data);
+    }
+  } catch (err) {
+    console.warn("AI stats error:", err);
+  } finally {
+    setLoading(false);
+    setRefreshing(false);
+  }
+};
+
+useEffect(() => {
+  fetchAIStats();
+}, []);
   const metrics = data?.metrics || {
     totalRequests: 0,
     successfulRequests: 0,
@@ -69,8 +72,8 @@ export default function AIMonitoringSection() {
         </div>
 
         <button
-          onClick={fetchAIStats}
-          disabled={refreshing}
+         onClick={() => fetchAIStats(true)}
+  disabled={refreshing}
           className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition hover:bg-slate-50 cursor-pointer"
         >
           <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
