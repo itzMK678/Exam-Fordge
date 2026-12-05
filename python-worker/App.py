@@ -1,16 +1,24 @@
 import os
+import hmac
 import logging
 import asyncio
+from pathlib import Path
+from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from extractors.pdf import extract_pdf
 from extractors.docx import extract_docx
 
+# Load .env from python-worker directory and project root (for local dev)
+_base_dir = Path(__file__).resolve().parent
+load_dotenv(_base_dir / ".env")
+load_dotenv(_base_dir.parent / ".env")
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("examforge-worker")
 
 MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB limit
-INTERNAL_WORKER_SECRET = os.getenv("INTERNAL_WORKER_SECRET", "examforge-internal-microservice-secret-2026").strip()
+INTERNAL_WORKER_SECRET = os.getenv("INTERNAL_WORKER_SECRET", "").strip()
 
 app = FastAPI(
     title="ExamForge Document Worker",
@@ -56,7 +64,12 @@ async def extract_document(
     file: UploadFile = File(...),
     x_internal_secret: str = Header(default=None)
 ):
-    if INTERNAL_WORKER_SECRET and x_internal_secret != INTERNAL_WORKER_SECRET:
+    if not INTERNAL_WORKER_SECRET:
+        raise HTTPException(
+            status_code=500,
+            detail="Server misconfiguration: INTERNAL_WORKER_SECRET is not set."
+        )
+    if not x_internal_secret or not hmac.compare_digest(x_internal_secret, INTERNAL_WORKER_SECRET):
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Invalid internal worker secret."

@@ -1,3 +1,5 @@
+import path from "path";
+
 export const ALLOWED_EXTENSIONS = [".pdf", ".docx"];
 
 export const ALLOWED_MIME_TYPES = [
@@ -57,4 +59,28 @@ export function sanitizeFilename(filename) {
   const sanitized = base.replace(/[^a-zA-Z0-9._-]/g, "_");
 
   return sanitized.substring(0, 150) || "document";
+}
+
+/**
+ * Validate that a Supabase storage path belongs to the authenticated user
+ * and does not contain path traversal segments.
+ */
+export function isSafeUserStoragePath(storagePath, userId) {
+  if (!storagePath || typeof storagePath !== "string" || !userId) {
+    return false;
+  }
+  if (storagePath.includes("\\") || storagePath.includes("\0")) {
+    return false;
+  }
+  const normalized = path.posix.normalize(storagePath);
+  if (
+    normalized.startsWith("/") ||
+    normalized.startsWith("..") ||
+    normalized.includes("/../") ||
+    normalized.endsWith("/..")
+  ) {
+    return false;
+  }
+  const expectedPrefix = `${String(userId)}/`;
+  return normalized.startsWith(expectedPrefix) && normalized.length > expectedPrefix.length;
 }

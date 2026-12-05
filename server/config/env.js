@@ -15,6 +15,7 @@ const requiredEnv = [
   "GEMINI_API_KEY",
   "ENCRYPTION_SECRET",
   "JWT_SECRET",
+  "INTERNAL_WORKER_SECRET",
   // "REDIS_URL", // [COMMENTED OUT FOR VERCEL] Redis is optional in serverless mode
 ];
 
@@ -50,10 +51,10 @@ export const env = {
   ),
 
   geminiGenerationModel:
-    process.env.GEMINI_GENERATION_MODEL || "gemini-3.5-flash-lite",
+    process.env.GEMINI_GENERATION_MODEL || "gemini-3.8-flash",
 
   geminiFallbackModel:
-    process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash",
+    process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite",
 
   maxConcurrentGeminiRequests: Number(
     process.env.MAX_CONCURRENT_GEMINI_REQUESTS || 2
@@ -69,5 +70,9 @@ export const env = {
 
   jwtSecret: process.env.JWT_SECRET,
 
-  internalWorkerSecret: process.env.INTERNAL_WORKER_SECRET || "examforge-internal-microservice-secret-2026",
+  supabaseLectureMaxFileSizeMb: Number(
+    process.env.SUPABASE_LECTURE_MAX_FILE_SIZE_MB || 50
+  ),
+
+  internalWorkerSecret: process.env.INTERNAL_WORKER_SECRET,
 };

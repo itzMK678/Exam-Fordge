@@ -57,7 +57,7 @@ export async function summarizeDocumentStreamController(req, res, next) {
     });
 
     try {
-      const tokenStream = summarizeDocumentStream(documentId, abortController.signal);
+      const tokenStream = summarizeDocumentStream(documentId, abortController.signal, req.user?.id);
 
       for await (const token of tokenStream) {
         if (res.writableEnded) break;

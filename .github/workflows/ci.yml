@@ -31,7 +31,6 @@ jobs:
 
       - name: Run ESLint
         run: npm run lint
-        continue-on-error: true
 
       - name: Build frontend
         run: npm run build
@@ -60,6 +59,9 @@ jobs:
       - name: Check JavaScript syntax
         run: node --check Api/Index.js
 
+      - name: Run backend tests
+        run: npm test
+
   python:
     name: Python Checks
     runs-on: ubuntu-latest
@@ -83,3 +85,6 @@ jobs:
 
       - name: Check Python syntax
         run: python -m py_compile App.py
+
+      - name: Run Python worker tests
+        run: python -m unittest discover -s tests

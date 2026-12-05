@@ -537,3 +537,48 @@ CREATE POLICY "Users can only manage their own plan chats"
   ON public.study_plan_chats FOR ALL
   USING (auth.uid()::text = user_id);
 
+-- ============================================================
+-- 9. PGVECTOR EMBEDDINGS & HYBRID RAG SEARCH
+-- ============================================================
+CREATE EXTENSION IF NOT EXISTS vector;
+
+ALTER TABLE public.document_chunks
+  ADD COLUMN IF NOT EXISTS embedding vector(768);
+
+CREATE INDEX IF NOT EXISTS idx_document_chunks_embedding
+  ON public.document_chunks
+  USING hnsw (embedding vector_cosine_ops);
+
+DROP FUNCTION IF EXISTS public.match_document_chunks(UUID, vector, INT);
+DROP FUNCTION IF EXISTS public.match_document_chunks(TEXT, vector, INT);
+
+CREATE OR REPLACE FUNCTION public.match_document_chunks(
+  p_document_id TEXT,
+  p_query_embedding vector(768),
+  p_match_count INT DEFAULT 20
+)
+RETURNS TABLE (
+  document_id TEXT,
+  page_number INT,
+  chunk_index INT,
+  content TEXT,
+  word_count INT,
+  similarity FLOAT
+)
+LANGUAGE sql STABLE
+AS $$
+  SELECT
+    dc.document_id::text,
+    dc.page_number,
+    dc.chunk_index,
+    dc.content,
+    dc.word_count,
+    1 - (dc.embedding <=> p_query_embedding) AS similarity
+  FROM public.document_chunks dc
+  WHERE dc.document_id::text = p_document_id
+    AND dc.embedding IS NOT NULL
+  ORDER BY dc.embedding <=> p_query_embedding
+  LIMIT GREATEST(p_match_count, 1);
+$$;
+
+

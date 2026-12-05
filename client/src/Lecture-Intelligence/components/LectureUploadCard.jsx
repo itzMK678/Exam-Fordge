@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   UploadCloud,
   FileAudio,
@@ -6,25 +6,63 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
-  RefreshCw,
   Sparkles,
+  X,
 } from "lucide-react";
-import { uploadLectureDirect } from "../services/storageUpload";
+import {
+  getLectureUploadConfig,
+  uploadLectureSegments,
+} from "../services/storageUpload";
+import {
+  prepareLectureAudioForUpload,
+  shouldCompressAudio,
+} from "../services/audioProcessor";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
-const ALLOWED_EXTENSIONS = ["mp3", "wav", "m4a", "mp4", "webm", "mov", "aac"];
-const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB
+const ALLOWED_EXTENSIONS = ["mp3", "wav", "m4a", "mp4", "webm", "mov", "aac", "ogg"];
+const DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+const STAGE_LABELS = {
+  idle: "Ready",
+  preparing: "Preparing audio",
+  compressing: "Compressing",
+  uploading: "Uploading",
+  processing: "Processing",
+  completed: "Completed",
+  failed: "Failed",
+};
 
 export default function LectureUploadCard({ onLectureCreated }) {
   const [file, setFile] = useState(null);
   const [title, setTitle] = useState("");
+  const [stage, setStage] = useState("idle"); // idle | preparing | compressing | uploading | processing | completed | failed
+  const [compressionProgress, setCompressionProgress] = useState(0);
   const [uploadProgress, setUploadProgress] = useState(0);
-  const [isUploading, setIsUploading] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
   const [statusText, setStatusText] = useState("");
   const [error, setError] = useState("");
+  const [maxUploadBytes, setMaxUploadBytes] = useState(DEFAULT_MAX_UPLOAD_BYTES);
+
   const fileInputRef = useRef(null);
+  const abortControllerRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    getLectureUploadConfig().then((cfg) => {
+      if (active && cfg?.maxUploadBytes) {
+        setMaxUploadBytes(cfg.maxUploadBytes);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isBusy =
+    stage === "preparing" ||
+    stage === "compressing" ||
+    stage === "uploading" ||
+    stage === "processing";
 
   const handleFileChange = (e) => {
     const selected = e.target.files?.[0];
@@ -37,17 +75,17 @@ export default function LectureUploadCard({ onLectureCreated }) {
 
     const ext = selected.name.split(".").pop()?.toLowerCase();
     if (!ALLOWED_EXTENSIONS.includes(ext)) {
+      setStage("failed");
       setError(
         `Unsupported file type .${ext}. Please upload MP3, WAV, M4A, or MP4 recordings.`
       );
       return;
     }
 
-    if (selected.size > MAX_FILE_SIZE) {
-      setError("File exceeds 500 MB limit.");
-      return;
-    }
-
+    setStage("idle");
+    setCompressionProgress(0);
+    setUploadProgress(0);
+    setStatusText("");
     setFile(selected);
     if (!title.trim()) {
       setTitle(selected.name.replace(/\.[^/.]+$/, "").replace(/[_-]/g, " "));
@@ -56,9 +94,20 @@ export default function LectureUploadCard({ onLectureCreated }) {
 
   const handleDrop = (e) => {
     e.preventDefault();
-    if (e.dataTransfer.files?.[0]) {
+    if (!isBusy && e.dataTransfer.files?.[0]) {
       validateAndSelect(e.dataTransfer.files[0]);
     }
+  };
+
+  const handleCancel = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setStage("idle");
+    setCompressionProgress(0);
+    setUploadProgress(0);
+    setStatusText("Cancelled.");
   };
 
   const handleUpload = async () => {
@@ -67,38 +116,69 @@ export default function LectureUploadCard({ onLectureCreated }) {
       return;
     }
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setError("");
-    setIsUploading(true);
+    setCompressionProgress(0);
     setUploadProgress(0);
-    setStatusText("Uploading directly to secure storage...");
+    setStage("preparing");
+    setStatusText("Preparing audio...");
 
     try {
-      // 1. Direct-to-Supabase Storage upload (bypasses Vercel 4.5 MB request limit)
-      const uploadMetadata = await uploadLectureDirect(file, (percent) => {
-        setUploadProgress(percent);
-        if (percent >= 100) {
-          setStatusText("Upload complete. Initializing lecture intelligence...");
-        } else {
-          setStatusText(`Uploading recording: ${percent}%`);
-        }
+      // 1. Extract/compress audio in browser (or pass through suitable audio) and split if needed
+      const segments = await prepareLectureAudioForUpload(file, {
+        maxUploadBytes,
+        signal: controller.signal,
+        onStage: (nextStage, message) => {
+          setStage(nextStage);
+          setStatusText(message);
+        },
+        onProgress: (pct) => {
+          setCompressionProgress(pct);
+        },
       });
 
-      setIsUploading(false);
-      setIsProcessing(true);
-      setStatusText("Analyzing speech and extracting lecture concepts...");
+      // 2. Direct-to-Supabase Storage upload (single or multi-segment)
+      setStage("uploading");
+      setStatusText(
+        segments.length > 1
+          ? `Uploading ${segments.length} compressed audio segments to secure storage...`
+          : "Uploading compressed audio to secure storage..."
+      );
 
-      // 2. Notify backend of uploaded file path to start background processing
+      const uploadedSegments = await uploadLectureSegments(segments, {
+        signal: controller.signal,
+        onProgress: (pct, currentSeg, totalSegs) => {
+          setUploadProgress(pct);
+          if (pct >= 100) {
+            setStatusText("Upload confirmed by storage. Starting lecture intelligence...");
+          } else if (totalSegs > 1) {
+            setStatusText(`Uploading segment ${currentSeg}/${totalSegs}: ${pct}%`);
+          } else {
+            setStatusText(`Uploading audio: ${pct}%`);
+          }
+        },
+      });
+
+      // 3. Notify backend to start transcription & intelligence processing
+      setStage("processing");
+      setStatusText("Transcribing speech and extracting lecture intelligence...");
+
+      const primary = uploadedSegments[0];
       const res = await fetch(`${API_URL}/api/lectures/process-storage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
+        signal: controller.signal,
         body: JSON.stringify({
-          path: uploadMetadata.path,
-          filename: uploadMetadata.filename,
-          fileSize: uploadMetadata.fileSize,
-          fileType: uploadMetadata.fileType,
-          mimeType: uploadMetadata.mimeType,
-          title: title.trim() || uploadMetadata.filename,
+          path: primary.path,
+          filename: primary.filename,
+          fileSize: uploadedSegments.reduce((sum, s) => sum + (s.fileSize || 0), 0),
+          fileType: primary.fileType,
+          mimeType: primary.mimeType,
+          segments: uploadedSegments,
+          title: title.trim() || file.name.replace(/\.[^/.]+$/, ""),
         }),
       });
 
@@ -107,24 +187,31 @@ export default function LectureUploadCard({ onLectureCreated }) {
         throw new Error(data.message || "Failed to start processing.");
       }
 
-      setStatusText("Lecture registered! Background analysis running.");
+      setStage("completed");
+      setStatusText("Upload complete! Lecture intelligence is processing in your history.");
       setFile(null);
       setTitle("");
-      setUploadProgress(0);
-      setIsProcessing(false);
 
       if (onLectureCreated) {
         onLectureCreated(data.lecture);
       }
     } catch (err) {
+      if (err?.name === "AbortError") {
+        setStage("idle");
+        setStatusText("Upload cancelled.");
+        return;
+      }
       console.error(err);
+      setStage("failed");
       setError(err.message || "Failed to upload or process recording.");
-      setIsUploading(false);
-      setIsProcessing(false);
+    } finally {
+      abortControllerRef.current = null;
     }
   };
 
   const isVideo = file?.name?.toLowerCase().endsWith(".mp4") || file?.type?.startsWith("video");
+  const willCompress = file ? shouldCompressAudio(file, maxUploadBytes) : false;
+  const maxMbLabel = Math.round((maxUploadBytes / (1024 * 1024)) * 10) / 10;
 
   return (
     <div className="rounded-3xl border border-blue-100 bg-white p-6 shadow-sm sm:p-8">
@@ -137,26 +224,40 @@ export default function LectureUploadCard({ onLectureCreated }) {
             Upload Classroom Recording
           </h2>
           <p className="mt-1 text-xs text-slate-500 sm:text-sm">
-            Upload audio or video lectures (MP3, WAV, M4A, MP4) directly from your phone or computer.
+            Select MP4, WAV, MP3, or M4A recordings. Videos and large audio are automatically compressed to 64 kbps mono MP3 in your browser before upload.
           </p>
         </div>
+
+        {stage !== "idle" && (
+          <span
+            className={`inline-flex items-center gap-1.5 self-start rounded-full px-3 py-1 text-xs font-bold ${
+              stage === "completed"
+                ? "bg-emerald-50 text-emerald-700"
+                : stage === "failed"
+                ? "bg-rose-50 text-rose-700"
+                : "bg-blue-50 text-blue-700"
+            }`}
+          >
+            {STAGE_LABELS[stage]}
+          </span>
+        )}
       </div>
 
       {/* Drag & Drop Upload Zone */}
       <div
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
-        onClick={() => !isUploading && !isProcessing && fileInputRef.current?.click()}
+        onClick={() => !isBusy && fileInputRef.current?.click()}
         className={`group relative flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition ${
           file
             ? "border-blue-500 bg-blue-50/30"
             : "border-slate-300 bg-slate-50/60 hover:border-blue-400 hover:bg-blue-50/10"
-        } ${isUploading || isProcessing ? "pointer-events-none opacity-80" : ""}`}
+        } ${isBusy ? "pointer-events-none opacity-80" : ""}`}
       >
         <input
           ref={fileInputRef}
           type="file"
-          accept=".mp3,.wav,.m4a,.mp4,.webm,.mov,.aac,audio/*,video/*"
+          accept=".mp3,.wav,.m4a,.mp4,.webm,.mov,.aac,.ogg,audio/*,video/*"
           className="hidden"
           onChange={handleFileChange}
         />
@@ -169,7 +270,10 @@ export default function LectureUploadCard({ onLectureCreated }) {
           <div>
             <p className="font-bold text-slate-900">{file.name}</p>
             <p className="mt-1 text-xs text-slate-500">
-              {(file.size / (1024 * 1024)).toFixed(2)} MB · Ready to process
+              {(file.size / (1024 * 1024)).toFixed(2)} MB ·{" "}
+              {willCompress
+                ? "Will compress to 64 kbps mono MP3 before upload"
+                : "Ready for direct audio upload"}
             </p>
             <p className="mt-2 text-xs font-semibold text-blue-600 hover:underline">
               Click or drag to choose a different recording
@@ -181,14 +285,14 @@ export default function LectureUploadCard({ onLectureCreated }) {
               Choose or drag & drop lecture audio / video
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Supports MP3, WAV, M4A, and MP4 up to 500 MB (Bypasses Vercel upload limits)
+              Supports MP4, WAV, MP3, and M4A (automatically compressed & split to fit {maxMbLabel} MB storage chunks)
             </p>
           </div>
         )}
       </div>
 
       {/* File details & Lecture Title */}
-      {file && !isUploading && !isProcessing && (
+      {file && !isBusy && (
         <div className="mt-4 space-y-3">
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
@@ -205,8 +309,30 @@ export default function LectureUploadCard({ onLectureCreated }) {
         </div>
       )}
 
+      {/* Preparing / Compressing Progress */}
+      {(stage === "preparing" || stage === "compressing") && (
+        <div className="mt-5 rounded-2xl border border-indigo-100 bg-indigo-50/60 p-4">
+          <div className="flex items-center justify-between text-xs font-bold text-indigo-900">
+            <span className="flex items-center gap-2">
+              <Loader2 className="animate-spin" size={14} />
+              {STAGE_LABELS[stage]}...
+            </span>
+            {stage === "compressing" && <span>{compressionProgress}%</span>}
+          </div>
+          {stage === "compressing" && (
+            <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-indigo-200">
+              <div
+                className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+                style={{ width: `${compressionProgress}%` }}
+              />
+            </div>
+          )}
+          <p className="mt-2 text-xs text-indigo-700">{statusText}</p>
+        </div>
+      )}
+
       {/* Upload Progress Bar */}
-      {isUploading && (
+      {stage === "uploading" && (
         <div className="mt-5 rounded-2xl border border-blue-100 bg-blue-50/60 p-4">
           <div className="flex items-center justify-between text-xs font-bold text-blue-900">
             <span>Direct Storage Uploading...</span>
@@ -223,7 +349,7 @@ export default function LectureUploadCard({ onLectureCreated }) {
       )}
 
       {/* Processing Indicator */}
-      {isProcessing && (
+      {stage === "processing" && (
         <div className="mt-5 flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
           <Loader2 className="animate-spin text-amber-600" size={20} />
           <div>
@@ -232,6 +358,14 @@ export default function LectureUploadCard({ onLectureCreated }) {
               Transcribing audio, identifying topics, definitions, and questions.
             </p>
           </div>
+        </div>
+      )}
+
+      {/* Completed Banner */}
+      {stage === "completed" && !error && (
+        <div className="mt-5 flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+          <CheckCircle2 className="text-emerald-600 shrink-0" size={20} />
+          <p className="text-xs font-semibold text-emerald-800">{statusText}</p>
         </div>
       )}
 
@@ -256,31 +390,47 @@ export default function LectureUploadCard({ onLectureCreated }) {
       {/* Action Buttons */}
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-slate-400">
-       Powered by multimodal audio intelligence
+          Powered by multimodal audio intelligence
         </span>
-        <button
-          type="button"
-          disabled={!file || isUploading || isProcessing}
-          onClick={handleUpload}
-          className="flex items-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
-        >
-          {isUploading ? (
-            <>
-              <Loader2 className="animate-spin" size={16} />
-              <span>Uploading ({uploadProgress}%)...</span>
-            </>
-          ) : isProcessing ? (
-            <>
-              <Loader2 className="animate-spin" size={16} />
-              <span>Processing...</span>
-            </>
-          ) : (
-            <>
-              
-              <span>Process Recording</span>
-            </>
+
+        <div className="flex items-center gap-2">
+          {(stage === "preparing" || stage === "compressing" || stage === "uploading") && (
+            <button
+              type="button"
+              onClick={handleCancel}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+            >
+              <X size={14} />
+              <span>Cancel</span>
+            </button>
           )}
-        </button>
+
+          <button
+            type="button"
+            disabled={!file || isBusy}
+            onClick={handleUpload}
+            className="flex items-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+          >
+            {stage === "preparing" || stage === "compressing" ? (
+              <>
+                <Loader2 className="animate-spin" size={16} />
+                <span>{STAGE_LABELS[stage]}...</span>
+              </>
+            ) : stage === "uploading" ? (
+              <>
+                <Loader2 className="animate-spin" size={16} />
+                <span>Uploading ({uploadProgress}%)...</span>
+              </>
+            ) : stage === "processing" ? (
+              <>
+                <Loader2 className="animate-spin" size={16} />
+                <span>Processing...</span>
+              </>
+            ) : (
+              <span>Process Recording</span>
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -1,5 +1,6 @@
 import { supabase } from "./supabase.service.js";
 import { env } from "../config/env.js";
+import { generateQueryEmbedding } from "./gemini.service.js";
 
 /**
  * Retrieve and assemble context chunks for a document.
@@ -52,29 +53,57 @@ export async function retrieveContext({
     : [];
 
   if (totalWords > maxWords || (topK && chunks.length > topK)) {
-    // Score chunks by keyword matches
+    const limit = topK || Math.ceil(maxWords / (env.maxChunkWordCount || 500));
+
+    // Attempt semantic vector search via pgvector RPC when focusTopics are provided
+    const semanticScores = new Map();
+    if (focusTopics && focusTopics.trim()) {
+      try {
+        const queryEmbedding = await generateQueryEmbedding(focusTopics);
+        if (queryEmbedding) {
+          const { data: vectorMatches, error: rpcError } = await supabase.rpc(
+            "match_document_chunks",
+            {
+              p_document_id: documentId,
+              p_query_embedding: queryEmbedding,
+              p_match_count: limit,
+            }
+          );
+
+          if (!rpcError && Array.isArray(vectorMatches)) {
+            for (const match of vectorMatches) {
+              semanticScores.set(match.chunk_index, Number(match.similarity) || 0);
+            }
+          }
+        }
+      } catch (vecErr) {
+        console.warn("[RAG] Vector search fallback to keyword matching:", vecErr.message);
+      }
+    }
+
+    // Hybrid scoring: combine semantic similarity (when available) + keyword match count
     const scored = chunks.map((chunk) => {
       const lower = chunk.content.toLowerCase();
-      let matchCount = 0;
+      let keywordHits = 0;
       for (const kw of topicKeywords) {
         if (lower.includes(kw)) {
-          matchCount++;
+          keywordHits++;
         }
       }
-      return { chunk, score: matchCount };
+      const vecScore = semanticScores.get(chunk.chunk_index) || 0;
+      const hybridScore = vecScore * 10 + keywordHits;
+      return { chunk, score: hybridScore };
     });
 
-    if (topicKeywords.length > 0) {
-      // Sort with highest match first, but preserve original reading flow for top selections
+    if (topicKeywords.length > 0 || semanticScores.size > 0) {
+      // Sort with highest hybrid score first, then preserve original reading flow
       scored.sort((a, b) => b.score - a.score);
-      const limit = topK || Math.ceil(maxWords / (env.maxChunkWordCount || 500));
       const topSelected = scored.slice(0, limit).map((s) => s.chunk);
-      // Re-sort in original document order
       topSelected.sort((a, b) => a.chunk_index - b.chunk_index);
       selectedChunks = topSelected;
     } else {
       // Evenly sample chunks across the whole document so every section is covered
-      const targetCount = topK || Math.ceil(maxWords / (env.maxChunkWordCount || 500));
+      const targetCount = limit;
       const step = chunks.length / targetCount;
       const sampled = [];
       for (let i = 0; i < targetCount && Math.floor(i * step) < chunks.length; i++) {

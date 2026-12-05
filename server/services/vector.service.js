@@ -1,31 +1,59 @@
 import { supabase } from "./supabase.service.js";
+import { generateEmbeddings } from "./gemini.service.js";
 
 const INSERT_BATCH_SIZE = 100;
 /**
- * Save document chunks in batched inserts with error rollback protection.
+ * Save document chunks in batched inserts with vector embeddings and rollback protection.
  */
 export async function saveDocumentChunks(documentId, chunks) {
   if (!Array.isArray(chunks) || chunks.length === 0) {
     return [];
   }
 
-  const rows = chunks.map((chunk) => ({
-    document_id: documentId,
-    page_number: Number(chunk.page_number) || 1,
-    chunk_index: Number(chunk.chunk_index) || 0,
-    content: String(chunk.content || "").trim(),
-    word_count: Number(chunk.word_count) || 0,
-  }));
+  const contents = chunks.map((chunk) => String(chunk.content || "").trim());
+  const embeddings = await generateEmbeddings(contents, "RETRIEVAL_DOCUMENT");
+
+  const rows = chunks.map((chunk, idx) => {
+    const row = {
+      document_id: documentId,
+      page_number: Number(chunk.page_number) || 1,
+      chunk_index: Number(chunk.chunk_index) || 0,
+      content: contents[idx],
+      word_count: Number(chunk.word_count) || 0,
+    };
+    if (Array.isArray(embeddings[idx])) {
+      row.embedding = embeddings[idx];
+    }
+    return row;
+  });
 
   const allInserted = [];
+  let includeEmbedding = rows.some((r) => Array.isArray(r.embedding));
 
   for (let i = 0; i < rows.length; i += INSERT_BATCH_SIZE) {
-    const batch = rows.slice(i, i + INSERT_BATCH_SIZE);
+    const batch = rows.slice(i, i + INSERT_BATCH_SIZE).map((r) => {
+      if (includeEmbedding) return r;
+      const { embedding, ...rest } = r;
+      return rest;
+    });
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("document_chunks")
       .insert(batch)
       .select("id, chunk_index, page_number");
+
+    // Backward compatibility if pgvector migration hasn't been applied yet
+    if (error && includeEmbedding && error.message?.toLowerCase().includes("embedding")) {
+      console.warn("[Vector Service] 'embedding' column not found in document_chunks; falling back to text-only insert.");
+      includeEmbedding = false;
+      const fallbackBatch = batch.map(({ embedding, ...rest }) => rest);
+      const retry = await supabase
+        .from("document_chunks")
+        .insert(fallbackBatch)
+        .select("id, chunk_index, page_number");
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       // Clean up already inserted chunks from previous batches if one fails

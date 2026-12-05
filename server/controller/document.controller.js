@@ -3,6 +3,7 @@ import os from "os";
 import pathUtil from "path";
 import { processDocument } from "../services/document.service.js";
 import { supabase, ensureStorageBuckets } from "../services/supabase.service.js";
+import { isSafeUserStoragePath } from "../utils/file.utils.js";
 
 export async function uploadDocuments(
   req,
@@ -184,7 +185,7 @@ export async function processStoredDocuments(req, res, next) {
       const { path, filename, fileSize, mimeType } = item;
       let tempPath = null;
       try {
-        if (!path.startsWith(`${userId}/`)) {
+        if (!isSafeUserStoragePath(path, userId)) {
           throw new Error("Access denied: Storage path does not belong to authenticated user.");
         }
 

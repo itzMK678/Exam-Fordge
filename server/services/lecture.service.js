@@ -11,6 +11,116 @@ const ai = new GoogleGenAI({
   apiKey: env.geminiApiKey,
 });
 
+const lectureAnalysisSchema = {
+  type: "object",
+  properties: {
+    title: { type: "string" },
+    summary: { type: "string" },
+    transcript: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          start: { type: "string" },
+          timestamp: { type: "string" },
+          speaker: { type: "string" },
+          text: { type: "string" },
+        },
+        required: ["start", "timestamp", "speaker", "text"],
+      },
+    },
+    raw_transcript: { type: "string" },
+    topics: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          topic: { type: "string" },
+          subtopics: { type: "array", items: { type: "string" } },
+          summary: { type: "string" },
+        },
+        required: ["topic", "subtopics", "summary"],
+      },
+    },
+    definitions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          term: { type: "string" },
+          definition: { type: "string" },
+          timestamp: { type: "string" },
+          context: { type: "string" },
+        },
+        required: ["term", "definition", "timestamp", "context"],
+      },
+    },
+    examples: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          concept: { type: "string" },
+          example: { type: "string" },
+          timestamp: { type: "string" },
+        },
+        required: ["concept", "example", "timestamp"],
+      },
+    },
+    formulas_and_concepts: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          concept: { type: "string" },
+          formula: { type: "string" },
+          explanation: { type: "string" },
+          key_points: { type: "array", items: { type: "string" } },
+        },
+        required: ["concept", "formula", "explanation", "key_points"],
+      },
+    },
+    questions_discussed: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          question: { type: "string" },
+          answer_or_discussion: { type: "string" },
+          timestamp: { type: "string" },
+        },
+        required: ["question", "answer_or_discussion", "timestamp"],
+      },
+    },
+    non_academic: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          category: { type: "string" },
+          text: { type: "string" },
+          timestamp: { type: "string" },
+        },
+        required: ["category", "text", "timestamp"],
+      },
+    },
+    organized_notes: { type: "string" },
+  },
+  required: [
+    "title",
+    "summary",
+    "transcript",
+    "raw_transcript",
+    "topics",
+    "definitions",
+    "examples",
+    "formulas_and_concepts",
+    "questions_discussed",
+    "non_academic",
+    "organized_notes",
+  ],
+};
+
 /**
  * Helper to parse JSON from model output safely
  */
@@ -37,6 +147,186 @@ function cleanAndParseJSON(rawText) {
 }
 
 /**
+ * Query the actual configured Supabase bucket file size limit (falling back to env config).
+ */
+export async function getLectureStorageConfig() {
+  const envLimitBytes = (env.supabaseLectureMaxFileSizeMb || 50) * 1024 * 1024;
+  let bucketLimitBytes = null;
+
+  try {
+    const { data, error } = await supabase.storage.getBucket("lecture-recordings");
+    if (!error && data?.file_size_limit) {
+      bucketLimitBytes = Number(data.file_size_limit);
+    }
+  } catch {
+    // Non-fatal; fall back to configured env limit
+  }
+
+  const maxUploadBytes =
+    bucketLimitBytes && bucketLimitBytes > 0
+      ? Math.min(bucketLimitBytes, envLimitBytes)
+      : envLimitBytes;
+
+  return {
+    bucket: "lecture-recordings",
+    maxUploadBytes,
+    maxUploadMb: Math.round((maxUploadBytes / (1024 * 1024)) * 10) / 10,
+  };
+}
+
+/**
+ * Parse single or multi-segment storage_path into an ordered list of segment descriptors.
+ */
+export function parseStorageSegments(lecture) {
+  const rawPath = lecture?.storage_path;
+  if (!rawPath) return [];
+
+  if (typeof rawPath === "string" && rawPath.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(rawPath);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed
+          .map((seg, idx) => ({
+            path: seg.path,
+            filename: seg.filename || lecture.filename || `part_${idx + 1}.mp3`,
+            mimeType: seg.mimeType || lecture.mime_type || "audio/mpeg",
+            index: typeof seg.index === "number" ? seg.index : idx,
+            durationSeconds: Number(seg.durationSeconds) || 0,
+          }))
+          .sort((a, b) => a.index - b.index);
+      }
+    } catch {
+      // Fall through to single-path mode
+    }
+  }
+
+  return [
+    {
+      path: rawPath,
+      filename: lecture?.filename || "lecture.mp3",
+      mimeType: lecture?.mime_type || "audio/mpeg",
+      index: 0,
+      durationSeconds: Number(lecture?.duration_seconds) || 0,
+    },
+  ];
+}
+
+/**
+ * Shift a MM:SS or HH:MM:SS timestamp by offsetSeconds.
+ */
+export function offsetTimestamp(tsStr, offsetSeconds = 0) {
+  if (!tsStr || !offsetSeconds) return tsStr || "00:00";
+  const parts = String(tsStr).trim().split(":").map(Number);
+  if (parts.some((n) => Number.isNaN(n))) return tsStr;
+
+  let totalSec = 0;
+  if (parts.length === 2) {
+    totalSec = parts[0] * 60 + parts[1];
+  } else if (parts.length === 3) {
+    totalSec = parts[0] * 3600 + parts[1] * 60 + parts[2];
+  } else {
+    return tsStr;
+  }
+
+  totalSec += Math.max(0, Math.round(offsetSeconds));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+/**
+ * Combine ordered segment analyses into a single unified lecture intelligence object.
+ */
+export function combineSegmentAnalyses(segmentResults) {
+  if (!Array.isArray(segmentResults) || segmentResults.length === 0) {
+    throw new Error("No segment analyses to combine.");
+  }
+  if (segmentResults.length === 1) {
+    return segmentResults[0].analysis;
+  }
+
+  const ordered = [...segmentResults].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  const first = ordered[0].analysis;
+
+  const combined = {
+    title: first.title || "Lecture Recording",
+    summary: ordered
+      .map((s, idx) => `Part ${idx + 1}: ${s.analysis.summary || ""}`.trim())
+      .filter(Boolean)
+      .join("\n\n"),
+    transcript: [],
+    raw_transcript: "",
+    topics: [],
+    definitions: [],
+    examples: [],
+    formulas_and_concepts: [],
+    questions_discussed: [],
+    non_academic: [],
+    organized_notes: ordered
+      .map((s, idx) => `## Part ${idx + 1}\n\n${s.analysis.organized_notes || ""}`.trim())
+      .filter(Boolean)
+      .join("\n\n---\n\n"),
+  };
+
+  let cumulativeOffsetSec = 0;
+  const rawParts = [];
+
+  for (const item of ordered) {
+    const a = item.analysis || {};
+    const offset = cumulativeOffsetSec;
+
+    if (Array.isArray(a.transcript)) {
+      for (const entry of a.transcript) {
+        combined.transcript.push({
+          ...entry,
+          start: offsetTimestamp(entry.start, offset),
+          timestamp: offsetTimestamp(entry.timestamp || entry.start, offset),
+        });
+      }
+    }
+
+    if (a.raw_transcript) {
+      rawParts.push(a.raw_transcript.trim());
+    }
+    if (Array.isArray(a.topics)) combined.topics.push(...a.topics);
+
+    if (Array.isArray(a.definitions)) {
+      combined.definitions.push(
+        ...a.definitions.map((d) => ({ ...d, timestamp: offsetTimestamp(d.timestamp, offset) }))
+      );
+    }
+    if (Array.isArray(a.examples)) {
+      combined.examples.push(
+        ...a.examples.map((ex) => ({ ...ex, timestamp: offsetTimestamp(ex.timestamp, offset) }))
+      );
+    }
+    if (Array.isArray(a.formulas_and_concepts)) {
+      combined.formulas_and_concepts.push(...a.formulas_and_concepts);
+    }
+    if (Array.isArray(a.questions_discussed)) {
+      combined.questions_discussed.push(
+        ...a.questions_discussed.map((q) => ({ ...q, timestamp: offsetTimestamp(q.timestamp, offset) }))
+      );
+    }
+    if (Array.isArray(a.non_academic)) {
+      combined.non_academic.push(
+        ...a.non_academic.map((n) => ({ ...n, timestamp: offsetTimestamp(n.timestamp, offset) }))
+      );
+    }
+
+    cumulativeOffsetSec += Number(item.durationSeconds) || 0;
+  }
+
+  combined.raw_transcript = rawParts.join("\n\n");
+  return combined;
+}
+
+/**
  * Generate signed upload URL for direct-to-Supabase upload into lecture-recordings bucket
  */
 export async function getLectureUploadUrl({ userId, filename, fileSize, mimeType }) {
@@ -49,9 +339,11 @@ export async function getLectureUploadUrl({ userId, filename, fileSize, mimeType
     throw new Error(`Unsupported audio/video format .${ext}. Supported: MP3, WAV, M4A, MP4, WEBM, MOV.`);
   }
 
-  // 500 MB max for lectures
-  if (fileSize && fileSize > 500 * 1024 * 1024) {
-    throw new Error("File exceeds maximum allowed size of 500 MB.");
+  const { maxUploadBytes, maxUploadMb } = await getLectureStorageConfig();
+  if (fileSize && fileSize > maxUploadBytes) {
+    throw new Error(
+      `File exceeds the configured Supabase upload limit of ${maxUploadMb} MB. Please compress or split the recording.`
+    );
   }
 
   await ensureStorageBuckets();
@@ -120,47 +412,28 @@ export async function createLectureRecord({
 }
 
 /**
- * Background processor for a lecture recording
+ * Download and analyze a single audio/video segment via Gemini File API.
  */
-export async function processLectureInBackground(lectureId, userId) {
+async function analyzeSingleSegment(lectureId, segment, systemPrompt) {
   let localTempFile = null;
   let uploadedGeminiFile = null;
 
   try {
-    console.log(`[Lecture ${lectureId}] Starting background processing...`);
-
-    // 1. Fetch lecture record
-    const { data: lecture, error: fetchErr } = await supabase
-      .from("lectures")
-      .select("*")
-      .eq("id", lectureId)
-      .eq("user_id", String(userId))
-      .single();
-
-    if (fetchErr || !lecture) {
-      throw new Error(`Lecture record not found: ${fetchErr?.message}`);
-    }
-
-    // 2. Download recording from Supabase Storage
-    console.log(`[Lecture ${lectureId}] Downloading ${lecture.storage_path} from storage...`);
+    console.log(`[Lecture ${lectureId}] Downloading segment ${segment.index + 1}: ${segment.path}...`);
     const { data: blob, error: downloadErr } = await supabase.storage
       .from("lecture-recordings")
-      .download(lecture.storage_path);
+      .download(segment.path);
 
     if (downloadErr || !blob) {
-      throw new Error(`Failed to download recording from storage: ${downloadErr?.message}`);
+      throw new Error(`Failed to download recording segment from storage: ${downloadErr?.message}`);
     }
 
-    // Save to temporary file on disk
-    const ext = path.extname(lecture.filename) || ".mp3";
-    localTempFile = path.join(os.tmpdir(), `examforge_lecture_${Date.now()}_${lectureId}${ext}`);
+    const ext = path.extname(segment.filename) || ".mp3";
+    localTempFile = path.join(os.tmpdir(), `examforge_lecture_${Date.now()}_${lectureId}_p${segment.index}${ext}`);
     const buffer = Buffer.from(await blob.arrayBuffer());
     await fs.promises.writeFile(localTempFile, buffer);
-    console.log(`[Lecture ${lectureId}] Saved ${buffer.length} bytes to temp file.`);
 
-    // 3. Upload to Gemini File API
-    console.log(`[Lecture ${lectureId}] Uploading file to Gemini File API...`);
-    let detectedMime = lecture.mime_type;
+    let detectedMime = segment.mimeType;
     if (!detectedMime || detectedMime === "application/octet-stream") {
       const e = ext.toLowerCase().replace(".", "");
       if (e === "mp3") detectedMime = "audio/mp3";
@@ -173,14 +446,9 @@ export async function processLectureInBackground(lectureId, userId) {
     uploadedGeminiFile = await ai.files.upload({
       file: localTempFile,
       mimeType: detectedMime,
-      config: {
-        displayName: lecture.filename,
-      },
+      config: { displayName: segment.filename },
     });
 
-    console.log(`[Lecture ${lectureId}] Gemini file uploaded: ${uploadedGeminiFile.name}. Awaiting processing...`);
-
-    // Poll Gemini file processing state if video or large audio
     let fileInfo = await ai.files.get({ name: uploadedGeminiFile.name });
     let attempts = 0;
     while (fileInfo.state === "PROCESSING" && attempts < 60) {
@@ -193,9 +461,75 @@ export async function processLectureInBackground(lectureId, userId) {
       throw new Error("Gemini file processing failed on audio/video ingestion.");
     }
 
-    console.log(`[Lecture ${lectureId}] Gemini file active. Prompting lecture analysis...`);
+    const part = createPartFromUri(uploadedGeminiFile.uri, uploadedGeminiFile.mimeType || detectedMime);
+    const candidateModels = [
+      env.geminiGenerationModel || "gemini-3.8-flash",
+      env.geminiFallbackModel || "gemini-3.5-flash-lite",
+    ];
 
-    // 4. Prompt Gemini for complete lecture transcription and structured intelligence
+    let result = null;
+    let lastError = null;
+    for (const model of candidateModels) {
+      try {
+        result = await ai.models.generateContent({
+          model,
+          contents: [part, { text: systemPrompt }],
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: lectureAnalysisSchema,
+          },
+        });
+        if (result?.text) break;
+      } catch (genErr) {
+        lastError = genErr;
+        console.warn(`[Lecture ${lectureId}] Model [${model}] failed (${genErr.message}). Retrying fallback...`);
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+
+    if (!result?.text) {
+      throw lastError || new Error("All Gemini models failed to generate lecture intelligence.");
+    }
+
+    const parsed = cleanAndParseJSON(result.text);
+    if (!parsed) {
+      throw new Error("Empty or invalid structured intelligence returned by model.");
+    }
+
+    return { analysis: parsed, detectedMime };
+  } finally {
+    if (localTempFile) {
+      fs.promises.unlink(localTempFile).catch(() => {});
+    }
+    if (uploadedGeminiFile?.name) {
+      ai.files.delete({ name: uploadedGeminiFile.name }).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Background processor for a single or multi-segment lecture recording
+ */
+export async function processLectureInBackground(lectureId, userId) {
+  try {
+    console.log(`[Lecture ${lectureId}] Starting background processing...`);
+
+    const { data: lecture, error: fetchErr } = await supabase
+      .from("lectures")
+      .select("*")
+      .eq("id", lectureId)
+      .eq("user_id", String(userId))
+      .single();
+
+    if (fetchErr || !lecture) {
+      throw new Error(`Lecture record not found: ${fetchErr?.message}`);
+    }
+
+    const segments = parseStorageSegments(lecture);
+    if (segments.length === 0) {
+      throw new Error("No audio segments found for lecture.");
+    }
+
     const systemPrompt = `You are an expert academic lecture analyst and tutor.
 You are given an audio/video recording of an educational classroom lecture.
 Analyze the entire recording with extreme accuracy and academic rigor.
@@ -264,46 +598,21 @@ Return ONLY a valid, parseable JSON object with the following structure:
   "organized_notes": "A comprehensive, beautifully formatted Markdown study guide of the lecture, structured by topics, with definitions, formulas, and key takeaways highlighted."
 }`;
 
-    const part = createPartFromUri(uploadedGeminiFile.uri, uploadedGeminiFile.mimeType || detectedMime);
+    const segmentResults = [];
+    let detectedMime = lecture.mime_type || "audio/mpeg";
 
-    let result = null;
-    const candidateModels = [
-      env.geminiGenerationModel || "gemini-3.5-flash-lite",
-      env.geminiFallbackModel || "gemini-3.5-flash",
-    ];
-
-    let lastError = null;
-    for (const model of candidateModels) {
-      try {
-        console.log(`[Lecture ${lectureId}] Prompting analysis with model [${model}]...`);
-        result = await ai.models.generateContent({
-          model,
-          contents: [
-            part,
-            { text: systemPrompt },
-          ],
-          config: {
-            responseMimeType: "application/json",
-          },
-        });
-        if (result?.text) break;
-      } catch (genErr) {
-        lastError = genErr;
-        console.warn(`[Lecture ${lectureId}] Model [${model}] failed (${genErr.message}). Waiting 2s before fallback/retry...`);
-        await new Promise((r) => setTimeout(r, 2000));
-      }
+    for (const seg of segments) {
+      const { analysis, detectedMime: segMime } = await analyzeSingleSegment(lectureId, seg, systemPrompt);
+      detectedMime = segMime;
+      segmentResults.push({
+        index: seg.index,
+        durationSeconds: seg.durationSeconds,
+        analysis,
+      });
     }
 
-    if (!result?.text) {
-      throw lastError || new Error("All Gemini models failed to generate lecture intelligence.");
-    }
-
-    const parsed = cleanAndParseJSON(result.text);
-    if (!parsed) {
-      throw new Error("Empty or invalid structured intelligence returned by model.");
-    }
-
-    console.log(`[Lecture ${lectureId}] Intelligence generated successfully.`);
+    const parsed = combineSegmentAnalyses(segmentResults);
+    console.log(`[Lecture ${lectureId}] Intelligence generated successfully (${segments.length} segment(s)).`);
 
     // 5. Connect to ExamForge Document & RAG system (Chunk saving)
     // Create linked document record so the user can use this lecture in Exam Generation!
@@ -414,15 +723,6 @@ Return ONLY a valid, parseable JSON object with the following structure:
     } catch (saveErr) {
       console.error(`[Lecture ${lectureId}] Failed to record error state:`, saveErr);
     }
-  } finally {
-    // Clean up local temp file
-    if (localTempFile) {
-      fs.promises.unlink(localTempFile).catch(() => {});
-    }
-    // Clean up Gemini uploaded file
-    if (uploadedGeminiFile?.name) {
-      ai.files.delete({ name: uploadedGeminiFile.name }).catch(() => {});
-    }
   }
 }
 
@@ -483,11 +783,12 @@ export async function deleteLecture(lectureId, userId) {
     await supabase.from("documents").delete().eq("id", lecture.document_id).catch(() => {});
   }
 
-  // 2. Delete file from Supabase Storage
-  if (lecture.storage_path) {
+  // 2. Delete file(s) from Supabase Storage
+  const segmentPaths = parseStorageSegments(lecture).map((s) => s.path).filter(Boolean);
+  if (segmentPaths.length > 0) {
     await supabase.storage
       .from("lecture-recordings")
-      .remove([lecture.storage_path])
+      .remove(segmentPaths)
       .catch(() => {});
   }
 
@@ -590,8 +891,8 @@ INSTRUCTIONS:
 4. If the question asks about something that was NOT covered or mentioned in this lecture, politely clarify that the instructor did not discuss it in this session. Do NOT invent or hallucinate answers.
 5. Keep explanations clear, engaging, and pedagogically helpful.`;
 
-  const primaryModel = env.geminiGenerationModel || "gemini-3.5-flash-lite";
-  const fallbackModel = env.geminiFallbackModel || "gemini-3.5-flash";
+  const primaryModel = env.geminiGenerationModel || "gemini-3.8-flash";
+  const fallbackModel = env.geminiFallbackModel || "gemini-3.5-flash-lite";
   let result;
   try {
     result = await ai.models.generateContent({
@@ -700,8 +1001,8 @@ Return ONLY a valid JSON object matching this schema:
   ]
 }`;
 
-  const primaryModel = env.geminiGenerationModel || "gemini-3.5-flash-lite";
-  const fallbackModel = env.geminiFallbackModel || "gemini-3.5-flash";
+  const primaryModel = env.geminiGenerationModel || "gemini-3.8-flash";
+  const fallbackModel = env.geminiFallbackModel || "gemini-3.5-flash-lite";
   let result;
   try {
     result = await ai.models.generateContent({

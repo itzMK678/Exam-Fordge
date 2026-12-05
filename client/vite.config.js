@@ -13,6 +13,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],
     include: [
       'react',
       'react-dom',

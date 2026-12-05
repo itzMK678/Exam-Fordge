@@ -1,6 +1,7 @@
 import express from "express";
 import { requireAuth } from "../middleware/auth.middleware.js";
 import {
+  handleGetLectureConfig,
   handleGetUploadUrl,
   handleProcessStoredLecture,
   handleListLectures,
@@ -14,7 +15,8 @@ import {
 
 const router = express.Router();
 
-// Direct-to-storage upload & background processing
+// Storage limit config & direct-to-storage upload
+router.get("/config", requireAuth, handleGetLectureConfig);
 router.post("/upload-url", requireAuth, handleGetUploadUrl);
 router.post("/process-storage", requireAuth, handleProcessStoredLecture);
 

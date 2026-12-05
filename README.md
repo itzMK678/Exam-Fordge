@@ -398,6 +398,32 @@ The migration includes database structures for:
 - Lectures
 - Lecture chats
 - Storage buckets and access policies
+---
+### Local Development
+
+#### 1. Frontend (`client`)
+```bash
+cd client
+npm run dev
+```
+
+#### 2. Backend (`server`)
+Run directly with Node or Nodemon (no PM2 or Redis required):
+```bash
+cd server
+npm run dev
+```
+*(Or `npm start` for production mode)*
+
+#### 3. Python Worker (`python-worker`)
+Run using Uvicorn:
+```bash
+cd python-worker
+py -m uvicorn App:app --reload --port 8000
+```
+*(or `python -m uvicorn App:app --reload --port 8000`)*
+
+---
 
 ### 4. Start Python Worker
 

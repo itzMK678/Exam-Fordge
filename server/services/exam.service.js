@@ -28,7 +28,7 @@ async function getDocuments(documentIds, userId) {
   }
 
   if (userId) {
-    const unauthorized = data.filter((doc) => doc.user_id && doc.user_id !== String(userId));
+    const unauthorized = data.filter((doc) => !doc.user_id || doc.user_id !== String(userId));
     if (unauthorized.length > 0) {
       throw new Error("Access denied: You do not have permission to access one or more requested documents.");
     }

@@ -25,10 +25,10 @@ export default function WorkPage({ defaultTab = "exam" }) {
 
   // Sync tab changes with URL query parameter without full-page reloads
   useEffect(() => {
-    if (urlTab && validTabs.includes(urlTab) && urlTab !== activeTab) {
+    if (urlTab && ["exam", "lecture", "planner"].includes(urlTab) && urlTab !== activeTab) {
       setActiveTab(urlTab);
     }
-  }, [urlTab]);
+  }, [urlTab, activeTab]);
 
  const handleSelectTab = (tabId) => {
   setActiveTab(tabId);
@@ -67,7 +67,7 @@ export default function WorkPage({ defaultTab = "exam" }) {
     },
     {
       id: "planner",
-      title: "Create Study Plane for Multiple Exams",
+      title: "Create Study Plan for Multiple Exams",
       shortLabel: "Syllabus & Timetable",
       badge: "Exam Scheduler",
       icon: Calendar,
