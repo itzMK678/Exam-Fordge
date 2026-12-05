@@ -150,7 +150,7 @@ const ComplaintSection = () => {
               onChange={(e) => setMessage(e.target.value)}
               placeholder="Write your complaint or issue here..."
               disabled={loading}
-              className="flex-1 rounded-xl bg-white border border-slate-700 px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
+              className="flex-1 rounded-xl bg-white border border-slate-700 px-4 py-3 text-sm text-black placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
             />
 
             <button
