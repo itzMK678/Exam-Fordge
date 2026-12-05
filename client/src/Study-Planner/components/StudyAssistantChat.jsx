@@ -1,15 +1,13 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import {
   Send,
   Sparkles,
   User,
   Bot,
   X,
-  BookOpen,
-  HelpCircle,
-  BrainCircuit,
-  MessageSquare,
 } from "lucide-react";
+
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export default function StudyAssistantChat({
   plan,
@@ -27,34 +25,28 @@ export default function StudyAssistantChat({
   const [loading, setLoading] = useState(false);
   const messagesEndRef = useRef(null);
 
-  useEffect(() => {
-    if (initialPrompt) {
-      handleSend(initialPrompt);
-    }
-  }, [initialPrompt]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
-
-  const handleSend = async (textToSend) => {
+  const handleSend = useCallback(async (textToSend) => {
     const text = textToSend || input;
-    if (!text || !text.trim() || loading) return;
+    if (!text || !text.trim() || loading || !plan?.id) return;
 
     const userMsg = { role: "user", content: text.trim() };
-    const newHistory = [...messages, userMsg];
-    setMessages(newHistory);
+    let historySnapshot = [];
+    setMessages((prev) => {
+      const next = [...prev, userMsg];
+      historySnapshot = next.slice(-6);
+      return next;
+    });
     setInput("");
     setLoading(true);
 
     try {
-      const res = await fetch(`http://localhost:5000/api/study-planner/${plan.id}/chat`, {
+      const res = await fetch(`${API_URL}/api/study-planner/${plan.id}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
           message: text.trim(),
-          history: newHistory.slice(-6),
+          history: historySnapshot,
         }),
       });
 
@@ -78,7 +70,7 @@ export default function StudyAssistantChat({
     } finally {
       setLoading(false);
     }
-  };
+  }, [input, loading, plan?.id]);
 
   const quickPrompts = [
     "What should I study right now?",
@@ -86,6 +78,16 @@ export default function StudyAssistantChat({
     "Explain the core concept from my notes simply",
     "How can I memorize formulas for this exam?",
   ];
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  useEffect(() => {
+    if (initialPrompt) {
+      handleSend(initialPrompt);
+    }
+  }, [initialPrompt, handleSend]);
 
   if (!isOpen) return null;
 

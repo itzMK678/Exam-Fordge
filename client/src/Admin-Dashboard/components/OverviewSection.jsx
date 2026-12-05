@@ -1,13 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   Users,
   GraduationCap,
   FileText,
   Cpu,
-  TrendingUp,
   AlertTriangle,
   Clock,
-  Sparkles,
   ArrowUpRight,
   HardDrive,
   RefreshCw,
@@ -17,30 +15,40 @@ const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export default function OverviewSection({ onNavigate }) {
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  const fetchOverview = async () => {
-    try {
-      setRefreshing(true);
-      const res = await fetch(`${API_URL}/api/admin/overview`, {
-        credentials: "include",
+  const fetchOverview = useCallback(async (signal) => {
+    const res = await fetch(`${API_URL}/api/admin/overview`, {
+      credentials: "include",
+      signal,
+    });
+    const json = await res.json();
+    return res.ok ? json.data : null;
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchOverview(controller.signal)
+      .then((nextData) => {
+        if (nextData) setData(nextData);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") console.warn("Overview error:", err.message);
       });
-      const json = await res.json();
-      if (res.ok) {
-        setData(json.data);
-      }
+    return () => controller.abort();
+  }, [fetchOverview]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const nextData = await fetchOverview();
+      if (nextData) setData(nextData);
     } catch (err) {
       console.warn("Overview error:", err.message);
     } finally {
-      setLoading(false);
       setRefreshing(false);
     }
   };
-
-  useEffect(() => {
-    fetchOverview();
-  }, []);
 
   const metrics = data?.metrics || {
     totalUsers: 0,
@@ -75,7 +83,7 @@ export default function OverviewSection({ onNavigate }) {
         </div>
 
         <button
-          onClick={fetchOverview}
+          onClick={handleRefresh}
           disabled={refreshing}
           className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition hover:bg-slate-50 cursor-pointer"
         >

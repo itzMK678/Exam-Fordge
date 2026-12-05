@@ -1,14 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   Cpu,
   Zap,
   Clock,
-  
   CheckCircle2,
   RefreshCw,
   Search,
   Loader2,
-  
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
@@ -19,32 +17,41 @@ export default function AIMonitoringSection() {
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState("");
 
-  const fetchAIStats = async (isManualRefresh = false) => {
-  try {
-    if (isManualRefresh) {
-      setRefreshing(true);
-    }
-
+  const loadAIStats = useCallback(async (signal) => {
     const res = await fetch(`${API_URL}/api/admin/ai/stats`, {
       credentials: "include",
+      signal,
     });
-
     const json = await res.json();
+    return res.ok ? json.data : null;
+  }, []);
 
-    if (res.ok) {
-      setData(json.data);
+  useEffect(() => {
+    const controller = new AbortController();
+    loadAIStats(controller.signal)
+      .then((nextData) => {
+        if (nextData) setData(nextData);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") console.warn("AI stats error:", err);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [loadAIStats]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const nextData = await loadAIStats();
+      if (nextData) setData(nextData);
+    } catch (err) {
+      console.warn("AI stats error:", err);
+    } finally {
+      setRefreshing(false);
     }
-  } catch (err) {
-    console.warn("AI stats error:", err);
-  } finally {
-    setLoading(false);
-    setRefreshing(false);
-  }
-};
-
-useEffect(() => {
-  fetchAIStats();
-}, []);
+  };
   const metrics = data?.metrics || {
     totalRequests: 0,
     successfulRequests: 0,
@@ -72,8 +79,8 @@ useEffect(() => {
         </div>
 
         <button
-         onClick={() => fetchAIStats(true)}
-  disabled={refreshing}
+          onClick={handleRefresh}
+          disabled={refreshing}
           className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition hover:bg-slate-50 cursor-pointer"
         >
           <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />

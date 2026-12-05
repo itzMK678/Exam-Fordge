@@ -1,11 +1,9 @@
 import { useState } from "react";
 import {
   FileCode2,
-  Sparkles,
   HelpCircle,
   Lightbulb,
   Clock,
-  ChevronRight,
   BookMarked,
 } from "lucide-react";
 

@@ -1,6 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
-  GraduationCap,
   Search,
   Filter,
   Eye,
@@ -10,7 +9,6 @@ import {
   Loader2,
   X,
   CheckCircle2,
-  Sparkles,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
@@ -21,57 +19,62 @@ export default function ExamsSection() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState("");
+  const [submittedSearch, setSubmittedSearch] = useState("");
   const [difficultyFilter, setDifficultyFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState(null);
 
   // Modal
   const [inspectExam, setInspectExam] = useState(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
 
-  const fetchExams = async () => {
-    try {
-      setLoading(true);
-      const query = new URLSearchParams({
-        search,
-        difficulty: difficultyFilter,
-        page: String(page),
-        limit: "12",
-      });
+  const fetchExams = useCallback(async (signal) => {
+    const query = new URLSearchParams({
+      search: submittedSearch,
+      difficulty: difficultyFilter,
+      page: String(page),
+      limit: "12",
+    });
 
-      const res = await fetch(`${API_URL}/api/admin/exams?${query.toString()}`, {
-        credentials: "include",
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setExams(data.exams || []);
-        setTotal(data.total || 0);
-        setTotalPages(data.totalPages || 1);
-        setStats({
-          difficultyBreakdown: data.difficultyBreakdown || {},
-          popularTopics: data.popularTopics || [],
-        });
-      }
-    } catch (err) {
-      console.warn("Fetch exams error:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    const res = await fetch(`${API_URL}/api/admin/exams?${query.toString()}`, {
+      credentials: "include",
+      signal,
+    });
+    const data = await res.json();
+    return res.ok ? data : null;
+  }, [page, difficultyFilter, submittedSearch]);
 
   useEffect(() => {
-    fetchExams();
-  }, [page, difficultyFilter]);
+    const controller = new AbortController();
+    fetchExams(controller.signal)
+      .then((data) => {
+        if (data) {
+          setExams(data.exams || []);
+          setTotal(data.total || 0);
+          setTotalPages(data.totalPages || 1);
+          setStats({
+            difficultyBreakdown: data.difficultyBreakdown || {},
+            popularTopics: data.popularTopics || [],
+          });
+        }
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") console.warn("Fetch exams error:", err);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [fetchExams]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
+    setLoading(true);
     setPage(1);
-    fetchExams();
+    setSubmittedSearch(search);
   };
 
   const handleInspect = async (examId) => {
     try {
-      setLoadingDetail(true);
       const res = await fetch(`${API_URL}/api/admin/exams/${examId}`, {
         credentials: "include",
       });
@@ -81,8 +84,6 @@ export default function ExamsSection() {
       }
     } catch (err) {
       alert("Failed to load exam details: " + err.message);
-    } finally {
-      setLoadingDetail(false);
     }
   };
 

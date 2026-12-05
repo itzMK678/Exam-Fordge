@@ -1,6 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
-  Users,
   Search,
   Filter,
   Eye,
@@ -14,9 +13,7 @@ import {
   Loader2,
   GraduationCap,
   FileText,
-  Clock,
   X,
-  ShieldAlert,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
@@ -27,12 +24,12 @@ export default function UsersSection() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState("");
+  const [submittedSearch, setSubmittedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [loading, setLoading] = useState(true);
 
   // Modals state
   const [selectedUserDetail, setSelectedUserDetail] = useState(null);
-  const [loadingDetails, setLoadingDetails] = useState(false);
   const [resetPasswordUser, setResetPasswordUser] = useState(null);
   const [newPassword, setNewPassword] = useState("");
   const [resettingPassword, setResettingPassword] = useState(false);
@@ -40,45 +37,50 @@ export default function UsersSection() {
   const [deletingUser, setDeletingUser] = useState(false);
   const [actionMessage, setActionMessage] = useState({ text: "", type: "" });
 
-  const fetchUsers = async () => {
-    try {
-      setLoading(true);
-      const query = new URLSearchParams({
-        search,
-        status: statusFilter,
-        page: String(page),
-        limit: "12",
-      });
+  const fetchUsers = useCallback(async (signal) => {
+    const query = new URLSearchParams({
+      search: submittedSearch,
+      status: statusFilter,
+      page: String(page),
+      limit: "12",
+    });
 
-      const res = await fetch(`${API_URL}/api/admin/users?${query.toString()}`, {
-        credentials: "include",
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setUsers(data.users || []);
-        setTotal(data.total || 0);
-        setTotalPages(data.totalPages || 1);
-      }
-    } catch (err) {
-      console.warn("Fetch users error:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    const res = await fetch(`${API_URL}/api/admin/users?${query.toString()}`, {
+      credentials: "include",
+      signal,
+    });
+    const data = await res.json();
+    return res.ok ? data : null;
+  }, [page, statusFilter, submittedSearch]);
 
   useEffect(() => {
-    fetchUsers();
-  }, [page, statusFilter]);
+    const controller = new AbortController();
+    fetchUsers(controller.signal)
+      .then((data) => {
+        if (data) {
+          setUsers(data.users || []);
+          setTotal(data.total || 0);
+          setTotalPages(data.totalPages || 1);
+        }
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") console.warn("Fetch users error:", err);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [fetchUsers]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
+    setLoading(true);
     setPage(1);
-    fetchUsers();
+    setSubmittedSearch(search);
   };
 
   const handleViewDetails = async (userId) => {
     try {
-      setLoadingDetails(true);
       const res = await fetch(`${API_URL}/api/admin/users/${userId}`, {
         credentials: "include",
       });
@@ -88,8 +90,6 @@ export default function UsersSection() {
       }
     } catch (err) {
       alert("Failed to load user details: " + err.message);
-    } finally {
-      setLoadingDetails(false);
     }
   };
 

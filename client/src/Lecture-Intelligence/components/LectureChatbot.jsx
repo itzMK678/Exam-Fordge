@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Send, Bot, User, Clock, Sparkles, Loader2, MessageSquare } from "lucide-react";
+import { Send, Bot, User, Clock, Loader2 } from "lucide-react";
 import MarkdownRenderer from "../../components/MarkdownRenderer";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";

@@ -1,44 +1,49 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
-  Activity,
   CheckCircle2,
   AlertTriangle,
-  XCircle,
   RefreshCw,
   Server,
-  Database,
-  Cpu,
-  HardDrive,
-  Clock,
-  Layers,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export default function SystemHealthSection() {
   const [health, setHealth] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
 
-  const runHealthCheck = async () => {
-    try {
-      setChecking(true);
-      const res = await fetch(`${API_URL}/api/admin/health/check`, {
-        credentials: "include",
+  const runHealthCheck = useCallback(async (signal) => {
+    const res = await fetch(`${API_URL}/api/admin/health/check`, {
+      credentials: "include",
+      signal,
+    });
+    const json = await res.json();
+    return res.ok ? json.data : null;
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    runHealthCheck(controller.signal)
+      .then((nextData) => {
+        if (nextData) setHealth(nextData);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") console.warn(err);
       });
-      const json = await res.json();
-      if (res.ok) setHealth(json.data);
+    return () => controller.abort();
+  }, [runHealthCheck]);
+
+  const handleRefresh = async () => {
+    setChecking(true);
+    try {
+      const nextData = await runHealthCheck();
+      if (nextData) setHealth(nextData);
     } catch (err) {
       console.warn(err);
     } finally {
-      setLoading(false);
       setChecking(false);
     }
   };
-
-  useEffect(() => {
-    runHealthCheck();
-  }, []);
 
   const formatUptime = (seconds = 0) => {
     const hours = Math.floor(seconds / 3600);
@@ -60,7 +65,7 @@ export default function SystemHealthSection() {
         </div>
 
         <button
-          onClick={runHealthCheck}
+          onClick={handleRefresh}
           disabled={checking}
           className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 cursor-pointer disabled:opacity-50"
         >

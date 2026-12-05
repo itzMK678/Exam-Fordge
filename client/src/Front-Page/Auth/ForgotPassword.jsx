@@ -10,10 +10,8 @@ import {
   KeyRound,
   CheckCircle2,
   AlertCircle,
-  RefreshCw,
-  Sparkles,
 } from "lucide-react";
-import { useAuth } from "../../Context/AuthContext";
+import { useAuth } from "../../Context/useAuth";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
@@ -29,7 +27,7 @@ export default function ForgotPassword() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
-  const [devCode, setDevCode] = useState(null);
+  const [devCode] = useState(null);
 
   // Resend countdown
   const [resendCooldown, setResendCooldown] = useState(0);

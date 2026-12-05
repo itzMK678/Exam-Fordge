@@ -1,17 +1,10 @@
 
-import React from "react";
 import {
-  UploadCloud,
   Brain,
-  Target,
   FileText,
   FileCheck,
   MessageCircle,
-  GraduationCap,
-  Sparkles,
-  ArrowRight,
   BookOpen,
-  CheckCircle2,
 } from "lucide-react";
 
 const Feature = () => {
@@ -61,24 +54,6 @@ const Feature = () => {
 ];
 
  
-  const actions = [
-    {
-      icon: FileText,
-      title: "Summarize my documents",
-      color: "bg-blue-100 text-blue-600",
-    },
-    {
-      icon: FileCheck,
-      title: "Generate a practice exam",
-      color: "bg-green-100 text-green-600",
-    },
-    {
-      icon: MessageCircle,
-      title: "Ask the AI tutor",
-      color: "bg-purple-100 text-purple-600",
-    },
-  ];
-
   return (
     <>
   

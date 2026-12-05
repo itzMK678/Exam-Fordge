@@ -11,7 +11,7 @@ import {
   ArrowRight,
   UserPlus,
 } from "lucide-react";
-import { useAuth } from "../../Context/AuthContext";
+import { useAuth } from "../../Context/useAuth";
 import GoogleSignInButton from "./GoogleSignInButton";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";

@@ -9,6 +9,8 @@ import {
   AlertCircle,
 } from "lucide-react";
 
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+
 export default function RescheduleModal({ plan, onClose, onRescheduled }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -44,7 +46,7 @@ export default function RescheduleModal({ plan, onClose, onRescheduled }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`http://localhost:5000/api/study-planner/${plan.id}/reschedule`, {
+      const res = await fetch(`${API_URL}/api/study-planner/${plan.id}/reschedule`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",

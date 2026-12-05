@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FileText, Copy, Check, Printer, Sparkles } from "lucide-react";
+import { FileText, Copy, Check, Printer } from "lucide-react";
 import MarkdownRenderer from "../../components/MarkdownRenderer";
 
 export default function LectureNotesPanel({

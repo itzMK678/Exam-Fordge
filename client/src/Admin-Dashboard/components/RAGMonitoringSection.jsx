@@ -1,41 +1,48 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
-  Database,
-  Layers,
-  CheckCircle2,
-  AlertTriangle,
   RefreshCw,
   Search,
-  FileCode,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export default function RAGMonitoringSection() {
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState("");
 
-  const fetchRAG = async () => {
-    try {
-      setRefreshing(true);
-      const res = await fetch(`${API_URL}/api/admin/rag/stats`, {
-        credentials: "include",
+  const fetchRAG = useCallback(async (signal) => {
+    const res = await fetch(`${API_URL}/api/admin/rag/stats`, {
+      credentials: "include",
+      signal,
+    });
+    const json = await res.json();
+    return res.ok ? json.data : null;
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchRAG(controller.signal)
+      .then((nextData) => {
+        if (nextData) setData(nextData);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") console.warn(err);
       });
-      const json = await res.json();
-      if (res.ok) setData(json.data);
+    return () => controller.abort();
+  }, [fetchRAG]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const nextData = await fetchRAG();
+      if (nextData) setData(nextData);
     } catch (err) {
       console.warn(err);
     } finally {
-      setLoading(false);
       setRefreshing(false);
     }
   };
-
-  useEffect(() => {
-    fetchRAG();
-  }, []);
 
   const filteredDocs = (data?.documents || []).filter((d) =>
     (d.filename || "").toLowerCase().includes(search.toLowerCase())
@@ -55,7 +62,7 @@ export default function RAGMonitoringSection() {
         </div>
 
         <button
-          onClick={fetchRAG}
+          onClick={handleRefresh}
           disabled={refreshing}
           className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition hover:bg-slate-50 cursor-pointer"
         >

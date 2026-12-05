@@ -1,17 +1,12 @@
 import {
   TrendingUp,
   Clock,
-  CheckCircle2,
-  AlertTriangle,
   BookOpen,
-  Calendar,
-  Sparkles,
   Award,
 } from "lucide-react";
 
 export default function StudyAnalyticsView({ plan }) {
   const tasks = plan?.tasks || [];
-  const mappings = plan?.mappings || [];
   const exams = plan?.exams || [];
 
   const totalTasks = tasks.length;

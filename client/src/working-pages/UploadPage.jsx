@@ -1,9 +1,9 @@
-﻿import React, { useState, useEffect } from "react";
+﻿import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import Navbar from "../Front-Page/components/Navbar";
 import SummaryPanel from "../components/SummaryPanel";
 import { History } from "lucide-react";
-import { useExam } from "../Context/ExamContent";
+import { useExam } from "../Context/useExam";
 import AnswerPanel from "../components/AnswerPanel";
 import { uploadDocumentDirect } from "../Lecture-Intelligence/services/storageUpload";
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";

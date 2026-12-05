@@ -1,6 +1,6 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { AuthContext } from "./useAuth";
 
-const AuthContext = createContext(null);
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export function AuthProvider({ children }) {
@@ -15,39 +15,72 @@ export function AuthProvider({ children }) {
 
   const [loading, setLoading] = useState(true);
 
-  const checkAuth = async () => {
-    try {
-      const res = await fetch(`${API_URL}/api/auth/me`, {
-        method: "GET",
-        credentials: "include",
-      });
+  const loadAuthUser = useCallback(async (signal) => {
+    const res = await fetch(`${API_URL}/api/auth/me`, {
+      method: "GET",
+      credentials: "include",
+      signal,
+    });
+    if (!res.ok) return { ok: false, user: null };
+    const data = await res.json();
+    return { ok: true, user: data.user || null };
+  }, []);
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data.user) {
-          setUserState(data.user);
-          try {
-            localStorage.setItem("examforge_user", JSON.stringify(data.user));
-          } catch (e) {
-            console.warn("Failed to persist user:", e);
-          }
+  const checkAuth = useCallback(async () => {
+    try {
+      const result = await loadAuthUser();
+      if (result.ok && result.user) {
+        setUserState(result.user);
+        try {
+          localStorage.setItem("examforge_user", JSON.stringify(result.user));
+        } catch (e) {
+          console.warn("Failed to persist user:", e);
         }
-      } else {
+      } else if (!result.ok) {
         setUserState(null);
         try {
           localStorage.removeItem("examforge_user");
-        } catch (e) {}
+        } catch {
+          // ignore storage errors
+        }
       }
     } catch (err) {
       console.warn("Auth verification network error:", err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [loadAuthUser]);
 
   useEffect(() => {
-    checkAuth();
-  }, []);
+    const controller = new AbortController();
+    loadAuthUser(controller.signal)
+      .then((result) => {
+        if (result.ok && result.user) {
+          setUserState(result.user);
+          try {
+            localStorage.setItem("examforge_user", JSON.stringify(result.user));
+          } catch (e) {
+            console.warn("Failed to persist user:", e);
+          }
+        } else if (!result.ok) {
+          setUserState(null);
+          try {
+            localStorage.removeItem("examforge_user");
+          } catch {
+            // ignore storage errors
+          }
+        }
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") {
+          console.warn("Auth verification network error:", err);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [loadAuthUser]);
 
   const setUser = (userData) => {
     setUserState(userData);
@@ -74,7 +107,9 @@ export function AuthProvider({ children }) {
       setUserState(null);
       try {
         localStorage.removeItem("examforge_user");
-      } catch (e) {}
+      } catch {
+        // ignore storage errors
+      }
     }
   };
 
@@ -91,12 +126,4 @@ export function AuthProvider({ children }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used inside AuthProvider");
-  }
-  return context;
 }

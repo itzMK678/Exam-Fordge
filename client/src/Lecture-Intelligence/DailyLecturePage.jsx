@@ -1,21 +1,18 @@
-import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useState, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import {
-  Sparkles,
   FileAudio,
   FileVideo,
   BookOpen,
   MessageSquare,
   FileText,
   Clock,
-  Layers,
   Trash2,
   Plus,
   Bell,
   CheckCircle2,
   AlertCircle,
   Loader2,
-  ChevronRight,
   FileCheck,
   RefreshCw,
 } from "lucide-react";
@@ -36,29 +33,46 @@ export default function DailyLecturePage({ hideNavbar = false }) {
   const [lectures, setLectures] = useState([]);
   const [selectedLecture, setSelectedLecture] = useState(null);
   const [loadingList, setLoadingList] = useState(true);
-  const [loadingDetail, setLoadingDetail] = useState(false);
   const [activeTab, setActiveTab] = useState("notes"); // 'notes', 'topics', 'transcript', 'nonacademic', 'chat', 'study'
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [retryingId, setRetryingId] = useState(null);
-  const [error, setError] = useState("");
+  const [, setError] = useState("");
 
-  // 1. Fetch all lectures
-  const fetchLectures = async () => {
+  // Fetch single lecture detail (defined before fetchLectures)
+  const fetchLectureDetail = useCallback(async (id, signal) => {
     try {
-      const res = await fetch(`${API_URL}/api/lectures`, {
+      const res = await fetch(`${API_URL}/api/lectures/${id}`, {
         credentials: "include",
+        signal,
       });
-      if (res.status === 401) {
-        navigate("/login");
-        return;
-      }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Failed to load lectures.");
+      if (!res.ok) throw new Error(data.message || "Failed to load lecture details.");
+      setSelectedLecture(data.data);
+    } catch (err) {
+      if (err.name !== "AbortError") console.error(err);
+    }
+  }, []);
 
-      const list = data.data || [];
+  // Fetch all lectures (pure async fetcher)
+  const loadLectures = useCallback(async (signal) => {
+    const res = await fetch(`${API_URL}/api/lectures`, {
+      credentials: "include",
+      signal,
+    });
+    if (res.status === 401) {
+      navigate("/login");
+      return null;
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || "Failed to load lectures.");
+    return data.data || [];
+  }, [navigate]);
+
+  const refreshLectures = useCallback(async () => {
+    try {
+      const list = await loadLectures();
+      if (!list) return;
       setLectures(list);
-
-      // If nothing selected or selected lecture updated, pick first
       if (list.length > 0 && !selectedLecture) {
         fetchLectureDetail(list[0].id);
       }
@@ -67,11 +81,29 @@ export default function DailyLecturePage({ hideNavbar = false }) {
     } finally {
       setLoadingList(false);
     }
-  };
+  }, [fetchLectureDetail, loadLectures, selectedLecture]);
 
+  void refreshLectures;
+
+  // 1. Initial load
   useEffect(() => {
-    fetchLectures();
-  }, []);
+    const controller = new AbortController();
+    loadLectures(controller.signal)
+      .then((list) => {
+        if (!list || controller.signal.aborted) return;
+        setLectures(list);
+        if (list.length > 0) {
+          fetchLectureDetail(list[0].id, controller.signal);
+        }
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") setError(err.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingList(false);
+      });
+    return () => controller.abort();
+  }, [fetchLectureDetail, loadLectures]);
 
   // 2. Auto-poll if any lecture is still processing
   useEffect(() => {
@@ -79,31 +111,18 @@ export default function DailyLecturePage({ hideNavbar = false }) {
     if (!hasProcessing) return;
 
     const interval = setInterval(() => {
-      fetchLectures();
+      loadLectures()
+        .then((list) => {
+          if (list) setLectures(list);
+        })
+        .catch(() => {});
       if (selectedLecture && selectedLecture.status === "processing") {
         fetchLectureDetail(selectedLecture.id);
       }
     }, 6000);
 
     return () => clearInterval(interval);
-  }, [lectures, selectedLecture]);
-
-  // 3. Fetch single lecture detail
-  const fetchLectureDetail = async (id) => {
-    setLoadingDetail(true);
-    try {
-      const res = await fetch(`${API_URL}/api/lectures/${id}`, {
-        credentials: "include",
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Failed to load lecture details.");
-      setSelectedLecture(data.data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoadingDetail(false);
-    }
-  };
+  }, [lectures, selectedLecture, loadLectures, fetchLectureDetail]);
 
   // 4. Delete lecture
   const handleDeleteLecture = async (id, e) => {
@@ -487,7 +506,7 @@ export default function DailyLecturePage({ hideNavbar = false }) {
                   <LectureStudyMaterialModal
                     lectureId={selectedLecture.id}
                     lectureTitle={selectedLecture.title}
-                    onExamCreated={(exam) => {
+                    onExamCreated={() => {
                       alert("Exam session successfully created and saved to your Exam History!");
                     }}
                   />

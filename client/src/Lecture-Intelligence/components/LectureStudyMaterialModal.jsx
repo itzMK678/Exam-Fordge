@@ -1,12 +1,10 @@
 import { useState } from "react";
 import {
   Sparkles,
-  HelpCircle,
   FileCheck,
   Layers,
   CheckCircle2,
   XCircle,
-  ArrowRight,
   Loader2,
   RotateCw,
 } from "lucide-react";
@@ -15,7 +13,6 @@ const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export default function LectureStudyMaterialModal({
   lectureId,
-  lectureTitle,
   onExamCreated,
 }) {
   const [material, setMaterial] = useState(null);

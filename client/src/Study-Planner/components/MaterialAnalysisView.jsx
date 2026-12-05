@@ -1,11 +1,9 @@
 import {
-  BookOpen,
   CheckCircle2,
   AlertTriangle,
   HelpCircle,
   Sparkles,
   Layers,
-  ArrowRight,
   Clock,
   FileText,
 } from "lucide-react";
@@ -17,7 +15,6 @@ export default function MaterialAnalysisView({ plan }) {
 
   const missingMappings = mappings.filter((m) => m.coverage_status === "missing");
   const coveredMappings = mappings.filter((m) => m.coverage_status === "covered");
-  const partialMappings = mappings.filter((m) => m.coverage_status === "partial");
   const overlappingMappings = mappings.filter((m) => m.is_overlapping);
 
   const getComplexityBadge = (level) => {

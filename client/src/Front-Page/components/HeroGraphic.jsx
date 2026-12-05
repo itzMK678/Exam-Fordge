@@ -1,11 +1,9 @@
-import React from 'react';
 import { 
   FileText, 
   Sparkles, 
   MessageSquare, 
   GraduationCap, 
   CheckCircle2, 
-  FileCode, 
   Zap 
 } from 'lucide-react';
 

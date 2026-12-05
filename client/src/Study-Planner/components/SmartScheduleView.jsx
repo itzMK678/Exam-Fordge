@@ -6,17 +6,9 @@ import {
   Clock,
   Printer,
   Plus,
-  ArrowRight,
   BookOpen,
-  Calendar,
-  Layers,
   Sparkles,
   RefreshCw,
-  ExternalLink,
-  ChevronDown,
-  Trash2,
-  AlertCircle,
-  Check,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
@@ -34,7 +26,7 @@ export default function SmartScheduleView({
   const [targetMoveDate, setTargetMoveDate] = useState("");
   const [updatingTaskId, setUpdatingTaskId] = useState(null);
 
-  const tasks = plan?.tasks || [];
+  const tasks = useMemo(() => plan?.tasks || [], [plan]);
   const exams = plan?.exams || [];
   const primaryExam = exams[0] || {};
   const subjectName = primaryExam.subject || plan?.title || "Exam Subject";

@@ -4,9 +4,6 @@ import {
   ChevronRight,
   Calendar as CalendarIcon,
   Clock,
-  BookOpen,
-  CheckCircle2,
-  AlertCircle,
   Flag,
 } from "lucide-react";
 

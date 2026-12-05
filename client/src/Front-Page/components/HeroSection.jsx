@@ -1,14 +1,6 @@
-import React from 'react'
-import {GraduationCap,FileText,FileCheck,Brain,
-  MessageCircle,ArrowRight,Play,Check,Menu,
-  X,Sparkles,UploadCloud,BookOpen,
-  Target,Zap,Link,
-} from "lucide-react";
+import { Play } from "lucide-react";
 import HeroGraphic from './HeroGraphic';
 const HeroSection = () => {
-  const  handleClick = () => {
-    console.log("clicked");
-  }
   return (
     <section
         id="home"

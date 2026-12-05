@@ -1,6 +1,5 @@
-import { createContext, useContext, useState, useEffect } from "react";
-
-const ExamContext = createContext(null);
+import { useState, useEffect } from "react";
+import { ExamContext } from "./useExam";
 
 export function ExamProvider({ children }) {
   const [generatedExam, setGeneratedExam] = useState(() => {
@@ -186,16 +185,4 @@ export function ExamProvider({ children }) {
       {children}
     </ExamContext.Provider>
   );
-}
-
-export function useExam() {
-  const context = useContext(ExamContext);
-
-  if (!context) {
-    throw new Error(
-      "useExam must be used inside ExamProvider"
-    );
-  }
-
-  return context;
 }

@@ -8,19 +8,25 @@ import {
   Sparkles,
   ChevronLeft,
   ChevronRight,
-  MessageSquare,
   Edit3,
-  AlertCircle,
   FileCheck2,
 } from "lucide-react";
 
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+
 export default function DailyScheduleView({
   plan,
+  initialSelectedDate,
   onTaskUpdated,
   onOpenAssistantWithTopic,
 }) {
   const todayStr = new Date().toISOString().split("T")[0];
-  const [selectedDate, setSelectedDate] = useState(todayStr);
+  const [selectedDate, setSelectedDate] = useState(initialSelectedDate || todayStr);
+  const [prevInitialDate, setPrevInitialDate] = useState(initialSelectedDate);
+  if (initialSelectedDate && initialSelectedDate !== prevInitialDate) {
+    setPrevInitialDate(initialSelectedDate);
+    setSelectedDate(initialSelectedDate);
+  }
   const [editingNotesTaskId, setEditingNotesTaskId] = useState(null);
   const [taskNotesInput, setTaskNotesInput] = useState("");
   const [updatingTaskId, setUpdatingTaskId] = useState(null);
@@ -59,15 +65,16 @@ export default function DailyScheduleView({
   const handleUpdateStatus = async (taskId, newStatus) => {
     setUpdatingTaskId(taskId);
     try {
-      const res = await fetch(`http://localhost:5000/api/study-planner/tasks/${taskId}`, {
+      const res = await fetch(`${API_URL}/api/study-planner/tasks/${taskId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({ status: newStatus }),
       });
-      if (res.ok) {
-        onTaskUpdated(taskId, { status: newStatus });
+      if (!res.ok) {
+        throw new Error("Failed to persist task status.");
       }
+      onTaskUpdated(taskId, { status: newStatus });
     } catch (err) {
       console.error("Failed to update task status:", err);
     } finally {
@@ -77,16 +84,17 @@ export default function DailyScheduleView({
 
   const handleSaveNotes = async (taskId) => {
     try {
-      const res = await fetch(`http://localhost:5000/api/study-planner/tasks/${taskId}`, {
+      const res = await fetch(`${API_URL}/api/study-planner/tasks/${taskId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({ notes: taskNotesInput }),
       });
-      if (res.ok) {
-        onTaskUpdated(taskId, { notes: taskNotesInput });
-        setEditingNotesTaskId(null);
+      if (!res.ok) {
+        throw new Error("Failed to save task notes.");
       }
+      onTaskUpdated(taskId, { notes: taskNotesInput });
+      setEditingNotesTaskId(null);
     } catch (err) {
       console.error("Failed to save task notes:", err);
     }

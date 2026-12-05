@@ -1,14 +1,9 @@
 import {
-  BookOpen,
-  Calendar,
   CheckCircle2,
   Clock,
-  Layers,
-  ArrowRight,
-  TrendingUp,
 } from "lucide-react";
 
-export default function SubjectProgressView({ plan, onSelectDate }) {
+export default function SubjectProgressView({ plan }) {
   const tasks = plan?.tasks || [];
   const exams = plan?.exams || [];
   const mappings = plan?.mappings || [];

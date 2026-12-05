@@ -33,7 +33,6 @@ export async function getLectureUploadConfig() {
  */
 export async function uploadFileDirectToStorage({
   file,
-  bucket = "lecture-recordings", // "lecture-recordings" or "study-documents"
   getUrlEndpoint = "/api/lectures/upload-url",
   onProgress = () => {},
   maxRetries = 3,

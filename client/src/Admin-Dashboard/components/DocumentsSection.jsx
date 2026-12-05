@@ -1,15 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
-  FileText,
   Search,
   Filter,
   Trash2,
   ChevronLeft,
   ChevronRight,
-  HardDrive,
   Loader2,
-  CheckCircle2,
-  AlertTriangle,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
@@ -20,45 +16,52 @@ export default function DocumentsSection() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState("");
+  const [submittedSearch, setSubmittedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState(null);
 
-  const fetchDocuments = async () => {
-    try {
-      setLoading(true);
-      const query = new URLSearchParams({
-        search,
-        status: statusFilter,
-        page: String(page),
-        limit: "12",
-      });
+  const fetchDocuments = useCallback(async (signal) => {
+    const query = new URLSearchParams({
+      search: submittedSearch,
+      status: statusFilter,
+      page: String(page),
+      limit: "12",
+    });
 
-      const res = await fetch(`${API_URL}/api/admin/documents?${query.toString()}`, {
-        credentials: "include",
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setDocuments(data.documents || []);
-        setTotal(data.total || 0);
-        setTotalPages(data.totalPages || 1);
-        setStats(data.stats || {});
-      }
-    } catch (err) {
-      console.warn("Fetch documents error:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    const res = await fetch(`${API_URL}/api/admin/documents?${query.toString()}`, {
+      credentials: "include",
+      signal,
+    });
+    const data = await res.json();
+    return res.ok ? data : null;
+  }, [page, statusFilter, submittedSearch]);
 
   useEffect(() => {
-    fetchDocuments();
-  }, [page, statusFilter]);
+    const controller = new AbortController();
+    fetchDocuments(controller.signal)
+      .then((data) => {
+        if (data) {
+          setDocuments(data.documents || []);
+          setTotal(data.total || 0);
+          setTotalPages(data.totalPages || 1);
+          setStats(data.stats || {});
+        }
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") console.warn("Fetch documents error:", err);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [fetchDocuments]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
+    setLoading(true);
     setPage(1);
-    fetchDocuments();
+    setSubmittedSearch(search);
   };
 
   const handleDelete = async (docId, filename) => {

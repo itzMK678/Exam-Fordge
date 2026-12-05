@@ -1,6 +1,6 @@
 
 import { useEffect, useState, useRef } from "react";
-import { useExam } from "../Context/ExamContent";
+import { useExam } from "../Context/useExam";
 import MarkdownRenderer from "./MarkdownRenderer.jsx";
 
 const API_URL =

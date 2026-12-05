@@ -1,7 +1,5 @@
 
-import React from "react";
 import {
-  Brain,
   FileText,
   Target,
   MessageCircle,
@@ -126,7 +124,7 @@ const About = () => {
 
           {/* Right Feature Cards */}
           <div className="space-y-5">
-            {features.map((feature, index) => {
+            {features.map((feature) => {
               const Icon = feature.icon;
 
               return (

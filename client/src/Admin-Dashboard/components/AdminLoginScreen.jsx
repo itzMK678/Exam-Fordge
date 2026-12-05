@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ShieldCheck, Lock, User, Mail, KeyRound, Eye, EyeOff, Loader2, Sparkles, AlertCircle } from "lucide-react";
-import { useAdminAuth } from "../context/AdminAuthContext";
+import { useAdminAuth } from "../context/useAdminAuth";
 
 export default function AdminLoginScreen() {
   const { isSetupRequired, login, setupInitial } = useAdminAuth();

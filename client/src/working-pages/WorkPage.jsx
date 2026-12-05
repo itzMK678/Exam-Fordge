@@ -1,5 +1,5 @@
-import React, { useState, useEffect, lazy, Suspense } from "react";
-import { useSearchParams, Link } from "react-router-dom";
+import { useState, lazy, Suspense } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   
   Headphones,
@@ -19,26 +19,18 @@ export default function WorkPage({ defaultTab = "exam" }) {
 
   // Validate or default tab state: 'exam' | 'lecture' | 'planner'
   const validTabs = ["exam", "lecture", "planner"];
-  const initialTab = validTabs.includes(urlTab) ? urlTab : defaultTab;
+  const [selectedTab, setSelectedTab] = useState(defaultTab);
+  const activeTab = validTabs.includes(urlTab) ? urlTab : selectedTab;
 
-  const [activeTab, setActiveTab] = useState(initialTab);
+  const handleSelectTab = (tabId) => {
+    setSelectedTab(tabId);
+    setSearchParams({ tab: tabId }, { replace: true });
 
-  // Sync tab changes with URL query parameter without full-page reloads
-  useEffect(() => {
-    if (urlTab && ["exam", "lecture", "planner"].includes(urlTab) && urlTab !== activeTab) {
-      setActiveTab(urlTab);
-    }
-  }, [urlTab, activeTab]);
-
- const handleSelectTab = (tabId) => {
-  setActiveTab(tabId);
-  setSearchParams({ tab: tabId }, { replace: true });
-
-  window.scrollBy({
-    top: 80, // Scroll down 80px
-    behavior: "smooth",
-  });
-};
+    window.scrollBy({
+      top: 80, // Scroll down 80px
+      behavior: "smooth",
+    });
+  };
 
   const tabs = [
     {
@@ -78,8 +70,6 @@ export default function WorkPage({ defaultTab = "exam" }) {
       badgeColor: "bg-emerald-100 text-emerald-700 border-emerald-200",
     },
   ];
-
-  const currentTabObj = tabs.find((t) => t.id === activeTab) || tabs[0];
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">

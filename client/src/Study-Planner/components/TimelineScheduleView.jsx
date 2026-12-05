@@ -1,14 +1,10 @@
 import {
-  Calendar,
   CheckCircle2,
-  Clock,
   Flag,
   Sparkles,
-  BookOpen,
-  AlertCircle,
 } from "lucide-react";
 
-export default function TimelineScheduleView({ plan, onSelectDate }) {
+export default function TimelineScheduleView({ plan }) {
   const tasks = plan?.tasks || [];
   const exams = plan?.exams || [];
 

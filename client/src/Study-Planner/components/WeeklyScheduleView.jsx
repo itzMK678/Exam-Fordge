@@ -1,15 +1,13 @@
 import { useState } from "react";
 import {
-  Calendar,
   Clock,
-  BookOpen,
   CheckCircle2,
   Circle,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
 
-export default function WeeklyScheduleView({ plan, onTaskUpdated, onSelectDate }) {
+export default function WeeklyScheduleView({ plan, onTaskUpdated }) {
   const [weekOffset, setWeekOffset] = useState(0);
 
   const tasks = plan?.tasks || [];

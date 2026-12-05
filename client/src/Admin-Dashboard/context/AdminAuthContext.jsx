@@ -1,6 +1,6 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { AdminAuthContext } from "./useAdminAuth";
 
-const AdminAuthContext = createContext(null);
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export function AdminAuthProvider({ children }) {
@@ -8,44 +8,58 @@ export function AdminAuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [isSetupRequired, setIsSetupRequired] = useState(false);
 
-  const checkAdminAuth = async () => {
+  const loadAdminAuth = useCallback(async (signal) => {
+    const setupRes = await fetch(`${API_URL}/api/admin/setup-status`, { signal });
+    const setupData = await setupRes.json();
+
+    if (setupRes.ok && setupData.isSetup === false) {
+      return { isSetupRequired: true, admin: null };
+    }
+
+    const meRes = await fetch(`${API_URL}/api/admin/me`, {
+      method: "GET",
+      credentials: "include",
+      signal,
+    });
+
+    if (meRes.ok) {
+      const meData = await meRes.json();
+      return { isSetupRequired: false, admin: meData.admin };
+    }
+    return { isSetupRequired: false, admin: null };
+  }, []);
+
+  const checkAdminAuth = useCallback(async () => {
     try {
-      // 1. Check setup status first
-      const setupRes = await fetch(`${API_URL}/api/admin/setup-status`);
-      const setupData = await setupRes.json();
-
-      if (setupRes.ok && setupData.isSetup === false) {
-        setIsSetupRequired(true);
-        setAdmin(null);
-        setLoading(false);
-        return;
-      }
-
-      setIsSetupRequired(false);
-
-      // 2. Check if admin session cookie is active
-      const meRes = await fetch(`${API_URL}/api/admin/me`, {
-        method: "GET",
-        credentials: "include",
-      });
-
-      if (meRes.ok) {
-        const meData = await meRes.json();
-        setAdmin(meData.admin);
-      } else {
-        setAdmin(null);
-      }
+      const res = await loadAdminAuth();
+      setIsSetupRequired(res.isSetupRequired);
+      setAdmin(res.admin);
     } catch (err) {
       console.warn("[AdminAuthContext] Check error:", err.message);
       setAdmin(null);
     } finally {
       setLoading(false);
     }
-  };
+  }, [loadAdminAuth]);
 
   useEffect(() => {
-    checkAdminAuth();
-  }, []);
+    const controller = new AbortController();
+    loadAdminAuth(controller.signal)
+      .then((res) => {
+        setIsSetupRequired(res.isSetupRequired);
+        setAdmin(res.admin);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") {
+          console.warn("[AdminAuthContext] Check error:", err.message);
+          setAdmin(null);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [loadAdminAuth]);
 
   const login = async (username, password) => {
     const res = await fetch(`${API_URL}/api/admin/login`, {
@@ -129,12 +143,4 @@ export function AdminAuthProvider({ children }) {
       {children}
     </AdminAuthContext.Provider>
   );
-}
-
-export function useAdminAuth() {
-  const context = useContext(AdminAuthContext);
-  if (!context) {
-    throw new Error("useAdminAuth must be used inside AdminAuthProvider");
-  }
-  return context;
 }

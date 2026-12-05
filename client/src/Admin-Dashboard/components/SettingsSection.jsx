@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import {
-  Settings,
   KeyRound,
   Shield,
   Sliders,
@@ -9,10 +8,8 @@ import {
   Loader2,
   Lock,
   User,
-  Mail,
-  Zap,
 } from "lucide-react";
-import { useAdminAuth } from "../context/AdminAuthContext";
+import { useAdminAuth } from "../context/useAdminAuth";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 

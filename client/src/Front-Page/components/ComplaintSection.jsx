@@ -1,6 +1,6 @@
-import React, { useState } from "react";
-import { Send, Loader2, CheckCircle2, AlertCircle, MessageSquare } from "lucide-react";
-import { useAuth } from "../../Context/AuthContext";
+import { useState } from "react";
+import { Send, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
+import { useAuth } from "../../Context/useAuth";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 

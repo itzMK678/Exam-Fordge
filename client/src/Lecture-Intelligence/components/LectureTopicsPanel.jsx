@@ -1,4 +1,4 @@
-import { BookOpen, Layers, CheckCircle2 } from "lucide-react";
+import { BookOpen, CheckCircle2 } from "lucide-react";
 
 export default function LectureTopicsPanel({ topics = [] }) {
   if (!topics || topics.length === 0) {

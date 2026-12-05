@@ -7,9 +7,8 @@ import {
   User,
   LogOut,
   Layers,
-  History,
 } from "lucide-react";
-import { useAuth } from "../../Context/AuthContext";
+import { useAuth } from "../../Context/useAuth";
 
 const Navbar = () => {
   const [menuOpen, setMenuOpen] = useState(false);

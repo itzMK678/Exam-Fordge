@@ -1,36 +1,32 @@
 import { useState, useEffect } from "react";
 import {
-  TrendingUp,
   BookOpen,
   PieChart,
-  Layers,
-  GraduationCap,
-  MessageSquare,
-  Headphones,
-  CheckCircle2,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 export default function LearningAnalyticsSection() {
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const controller = new AbortController();
     async function fetchAnalytics() {
       try {
         const res = await fetch(`${API_URL}/api/admin/analytics`, {
           credentials: "include",
+          signal: controller.signal,
         });
         const json = await res.json();
         if (res.ok) setData(json.data);
       } catch (err) {
-        console.warn(err);
-      } finally {
-        setLoading(false);
+        if (err.name !== "AbortError") {
+          console.warn(err);
+        }
       }
     }
     fetchAnalytics();
+    return () => controller.abort();
   }, []);
 
   const popularSubjects = data?.popularSubjects || [];

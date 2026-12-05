@@ -1,5 +1,4 @@
-import { useState, useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
+import { useState, useEffect, useRef, useCallback } from "react";
 import Navbar from "../Front-Page/components/Navbar";
 import {
   Calendar,
@@ -9,19 +8,15 @@ import {
   BookOpen,
   Plus,
   RefreshCw,
-  MessageSquare,
   BarChart3,
   Layers,
-  Flag,
-  ArrowRight,
-  TrendingUp,
-  AlertCircle,
-  FileText,
   Printer,
   Trash2,
   ChevronDown,
   Check,
 } from "lucide-react";
+
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 import CreateStudyPlanWizard from "./components/CreateStudyPlanWizard";
 import SmartScheduleView from "./components/SmartScheduleView";
@@ -44,6 +39,7 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
 
   // Active view tab: 'schedule' | 'daily' | 'calendar' | 'weekly' | 'analysis' | 'subjects' | 'timeline' | 'analytics'
   const [currentTab, setCurrentTab] = useState("schedule");
+  const [selectedDate, setSelectedDate] = useState(null);
 
   // Modals & Panels
   const [showCreateWizard, setShowCreateWizard] = useState(false);
@@ -57,6 +53,7 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(null);
   const planMenuRef = useRef(null);
+  const detailAbortRef = useRef(null);
 
   // Close the plan dropdown when clicking outside of it
   useEffect(() => {
@@ -70,30 +67,60 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
     return () => document.removeEventListener("mousedown", onClickOutside);
   }, [planMenuOpen]);
 
-  // Fetch all plans
-  const fetchPlans = async () => {
+  // Fetch single plan details with stale-request cancellation
+  const fetchPlanDetails = useCallback(async (planId) => {
+    if (!planId) return;
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+
     try {
-      setLoading(true);
-      setError(null);
-      const res = await fetch("http://localhost:5000/api/study-planner", {
+      const res = await fetch(`${API_URL}/api/study-planner/${planId}`, {
         credentials: "include",
+        signal: controller.signal,
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
-        throw new Error(json.message || "Failed to load study plans.");
+        throw new Error(json.message || "Failed to load study plan details.");
       }
+      if (!controller.signal.aborted) {
+        setActivePlan(json.data);
+      }
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        console.error("Error fetching plan details:", err);
+        setError(err.message);
+      }
+    }
+  }, []);
 
-      const planList = json.data || [];
+  // Load all plans (pure async fetcher)
+  const loadPlansList = useCallback(async (signal) => {
+    const res = await fetch(`${API_URL}/api/study-planner`, {
+      credentials: "include",
+      signal,
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.message || "Failed to load study plans.");
+    }
+    return json.data || [];
+  }, []);
+
+  const fetchPlans = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const planList = await loadPlansList();
       setPlans(planList);
-
       if (planList.length > 0) {
-        // Keep active plan or default to first
         const nextId = activePlanId && planList.some((p) => p.id === activePlanId)
           ? activePlanId
           : planList[0].id;
         setActivePlanId(nextId);
         await fetchPlanDetails(nextId);
       } else {
+        setActivePlanId(null);
         setActivePlan(null);
       }
     } catch (err) {
@@ -102,28 +129,40 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
     } finally {
       setLoading(false);
     }
-  };
-
-  // Fetch single plan details
-  const fetchPlanDetails = async (planId) => {
-    try {
-      const res = await fetch(`http://localhost:5000/api/study-planner/${planId}`, {
-        credentials: "include",
-      });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        setActivePlan(json.data);
-      }
-    } catch (err) {
-      console.error("Error fetching plan details:", err);
-    }
-  };
+  }, [activePlanId, fetchPlanDetails, loadPlansList]);
 
   useEffect(() => {
-    fetchPlans();
-  }, []);
+    const controller = new AbortController();
+    loadPlansList(controller.signal)
+      .then(async (planList) => {
+        if (controller.signal.aborted) return;
+        setPlans(planList);
+        if (planList.length > 0) {
+          const nextId = planList[0].id;
+          setActivePlanId(nextId);
+          await fetchPlanDetails(nextId);
+        } else {
+          setActivePlan(null);
+        }
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") {
+          console.error("Error fetching study plans:", err);
+          setError(err.message);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+      detailAbortRef.current?.abort();
+    };
+  }, [fetchPlanDetails, loadPlansList]);
 
   const handlePlanSelect = async (planId) => {
+    setSelectedDate(null);
     setActivePlanId(planId);
     await fetchPlanDetails(planId);
   };
@@ -135,7 +174,7 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
       setDeleting(true);
       setDeleteError(null);
 
-      const res = await fetch(`http://localhost:5000/api/study-planner/${deletedId}`, {
+      const res = await fetch(`${API_URL}/api/study-planner/${deletedId}`, {
         method: "DELETE",
         credentials: "include",
       });
@@ -437,6 +476,19 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
               })}
             </div>
 
+            {error && (
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">
+                <span>{error}</span>
+                <button
+                  type="button"
+                  onClick={fetchPlans}
+                  className="rounded-lg bg-rose-600 px-3 py-1 text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {/* Active View Container */}
             {currentTab === "schedule" && (
               <SmartScheduleView
@@ -448,6 +500,7 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
             {currentTab === "daily" && (
               <DailyScheduleView
                 plan={activePlan}
+                initialSelectedDate={selectedDate}
                 onTaskUpdated={handleTaskUpdated}
                 onOpenAssistantWithTopic={openAssistantWithTopic}
               />
@@ -456,6 +509,7 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
               <CalendarScheduleView
                 plan={activePlan}
                 onSelectDate={(date) => {
+                  setSelectedDate(date);
                   setCurrentTab("daily");
                 }}
               />
@@ -465,6 +519,7 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
                 plan={activePlan}
                 onTaskUpdated={handleTaskUpdated}
                 onSelectDate={(date) => {
+                  setSelectedDate(date);
                   setCurrentTab("daily");
                 }}
               />

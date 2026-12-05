@@ -5,22 +5,20 @@ import {
   Trash2,
   Upload,
   FileText,
-  Calendar,
-  Clock,
   Sparkles,
-  BookOpen,
   AlertCircle,
-  CheckCircle2,
   ChevronRight,
   ChevronLeft,
   Edit2,
-  Layers,
   ArrowRight,
-  Check,
   Loader2,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+
+function computeFutureIsoDate(days) {
+  return new Date(Date.now() + Number(days) * 86400000).toISOString().split("T")[0];
+}
 
 export default function CreateStudyPlanWizard({ onClose, onPlanCreated }) {
   // 5 Guided Steps:
@@ -60,8 +58,9 @@ export default function CreateStudyPlanWizard({ onClose, onPlanCreated }) {
   const [difficulty, setDifficulty] = useState("Medium");
   const [useExactDate, setUseExactDate] = useState(false);
 
-  const defaultExamDate = new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0];
-  const [examDate, setExamDate] = useState(defaultExamDate);
+  const [examDate, setExamDate] = useState(
+    () => new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0]
+  );
 
   // Fetch user's existing documents from library
   useEffect(() => {
@@ -267,7 +266,7 @@ export default function CreateStudyPlanWizard({ onClose, onPlanCreated }) {
     try {
       const calculatedDate = useExactDate
         ? examDate
-        : new Date(Date.now() + Number(daysRemaining) * 86400000).toISOString().split("T")[0];
+        : computeFutureIsoDate(daysRemaining);
 
       const formData = new FormData();
       formData.append("title", planTitle);

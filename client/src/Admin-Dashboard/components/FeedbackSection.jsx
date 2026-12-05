@@ -1,13 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   MessageSquare,
-  Filter,
-  CheckCircle2,
-  Clock,
   Star,
   Loader2,
-  AlertCircle,
-  Tag,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
@@ -19,32 +14,37 @@ export default function FeedbackSection() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [loading, setLoading] = useState(true);
 
-  const fetchFeedback = async () => {
-    try {
-      setLoading(true);
-      const query = new URLSearchParams({
-        category: categoryFilter,
-        status: statusFilter,
-      });
+  const fetchFeedback = useCallback(async (signal) => {
+    const query = new URLSearchParams({
+      category: categoryFilter,
+      status: statusFilter,
+    });
 
-      const res = await fetch(`${API_URL}/api/admin/feedback?${query.toString()}`, {
-        credentials: "include",
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setFeedback(data.feedback || []);
-        setTotal(data.total || 0);
-      }
-    } catch (err) {
-      console.warn("Feedback fetch error:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    const res = await fetch(`${API_URL}/api/admin/feedback?${query.toString()}`, {
+      credentials: "include",
+      signal,
+    });
+    const data = await res.json();
+    return res.ok ? data : null;
+  }, [categoryFilter, statusFilter]);
 
   useEffect(() => {
-    fetchFeedback();
-  }, [categoryFilter, statusFilter]);
+    const controller = new AbortController();
+    fetchFeedback(controller.signal)
+      .then((data) => {
+        if (data) {
+          setFeedback(data.feedback || []);
+          setTotal(data.total || 0);
+        }
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") console.warn("Feedback fetch error:", err);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [fetchFeedback]);
 
   const handleStatusChange = async (id, newStatus) => {
     try {

@@ -15,11 +15,9 @@ import {
   Menu,
   X,
   ShieldCheck,
-  Bell,
-  Sparkles,
-  Loader2,
 } from "lucide-react";
-import { AdminAuthProvider, useAdminAuth } from "./context/AdminAuthContext";
+import { AdminAuthProvider } from "./context/AdminAuthContext";
+import { useAdminAuth } from "./context/useAdminAuth";
 import AdminLoginScreen from "./components/AdminLoginScreen";
 import OverviewSection from "./components/OverviewSection";
 import UsersSection from "./components/UsersSection";
