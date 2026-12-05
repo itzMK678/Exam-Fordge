@@ -244,7 +244,14 @@ export async function handleDeleteStudyPlan(req, res, next) {
     const userId = req.user?.id || req.user?.sub;
     const { id } = req.params;
 
-    await deleteStudyPlan(id, userId);
+    const result = await deleteStudyPlan(id, userId);
+
+    if (result?.notFound) {
+      return res.status(404).json({
+        success: false,
+        message: "Study plan not found.",
+      });
+    }
 
     res.json({
       success: true,

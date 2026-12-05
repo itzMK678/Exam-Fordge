@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import Navbar from "../Front-Page/components/Navbar";
 import {
@@ -18,6 +18,9 @@ import {
   AlertCircle,
   FileText,
   Printer,
+  Trash2,
+  ChevronDown,
+  Check,
 } from "lucide-react";
 
 import CreateStudyPlanWizard from "./components/CreateStudyPlanWizard";
@@ -47,6 +50,25 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
   const [showRescheduleModal, setShowRescheduleModal] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantInitialPrompt, setAssistantInitialPrompt] = useState("");
+
+  // Plan dropdown + delete confirmation
+  const [planMenuOpen, setPlanMenuOpen] = useState(false);
+  const [planToDelete, setPlanToDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState(null);
+  const planMenuRef = useRef(null);
+
+  // Close the plan dropdown when clicking outside of it
+  useEffect(() => {
+    if (!planMenuOpen) return;
+    const onClickOutside = (e) => {
+      if (planMenuRef.current && !planMenuRef.current.contains(e.target)) {
+        setPlanMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onClickOutside);
+    return () => document.removeEventListener("mousedown", onClickOutside);
+  }, [planMenuOpen]);
 
   // Fetch all plans
   const fetchPlans = async () => {
@@ -104,6 +126,47 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
   const handlePlanSelect = async (planId) => {
     setActivePlanId(planId);
     await fetchPlanDetails(planId);
+  };
+
+  const handleDeleteConfirmed = async () => {
+    if (!planToDelete) return;
+    const deletedId = planToDelete.id;
+    try {
+      setDeleting(true);
+      setDeleteError(null);
+
+      const res = await fetch(`http://localhost:5000/api/study-planner/${deletedId}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || "Failed to delete study plan.");
+      }
+
+      const remaining = plans.filter((p) => p.id !== deletedId);
+      setPlans(remaining);
+
+      // If the deleted plan was the active one, switch to another (or empty state)
+      if (deletedId === activePlanId) {
+        if (remaining.length > 0) {
+          setActivePlanId(remaining[0].id);
+          setActivePlan(null);
+          await fetchPlanDetails(remaining[0].id);
+        } else {
+          setActivePlanId(null);
+          setActivePlan(null);
+          setCurrentTab("schedule");
+        }
+      }
+
+      setPlanToDelete(null);
+    } catch (err) {
+      console.error("Error deleting study plan:", err);
+      setDeleteError(err.message);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const handlePlanCreated = (newPlan) => {
@@ -170,17 +233,64 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
               
             </span>
             {plans.length > 0 ? (
-              <select
-                value={activePlanId || ""}
-                onChange={(e) => handlePlanSelect(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 outline-none hover:bg-slate-100 cursor-pointer"
-              >
-                {plans.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                  </option>
-                ))}
-              </select>
+              <div className="relative" ref={planMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setPlanMenuOpen((o) => !o)}
+                  className="flex max-w-[16rem] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 outline-none hover:bg-slate-100 cursor-pointer"
+                >
+                  <span className="truncate">
+                    {plans.find((p) => p.id === activePlanId)?.title || "Select plan"}
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    className={`shrink-0 text-slate-500 transition ${planMenuOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+
+                {planMenuOpen && (
+                  <div className="absolute left-0 top-full z-40 mt-1.5 max-h-72 w-72 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                    {plans.map((p) => {
+                      const isActive = p.id === activePlanId;
+                      return (
+                        <div
+                          key={p.id}
+                          className={`group flex items-center gap-1 rounded-xl ${
+                            isActive ? "bg-indigo-50" : "hover:bg-slate-50"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlanMenuOpen(false);
+                              if (!isActive) handlePlanSelect(p.id);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-xs font-bold text-slate-800 cursor-pointer"
+                          >
+                            <Check
+                              size={13}
+                              className={`shrink-0 ${isActive ? "text-indigo-600" : "text-transparent"}`}
+                            />
+                            <span className="truncate">{p.title}</span>
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete this schedule"
+                            onClick={() => {
+                              setPlanMenuOpen(false);
+                              setDeleteError(null);
+                              setPlanToDelete(p);
+                            }}
+                            className="mr-1 shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition cursor-pointer"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             ) : (
               <span className="text-xs font-bold text-slate-700">
                 AI Study Planner & Exam Scheduler
@@ -374,6 +484,46 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
           </div>
         )}
       </main>
+
+      {/* Delete Plan Confirmation */}
+      {planToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4 print:hidden">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl">
+            <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-red-50 text-red-600">
+              <Trash2 size={20} />
+            </div>
+            <h3 className="text-sm font-black text-slate-900">Delete this schedule?</h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              <span className="font-bold text-slate-800">{planToDelete.title}</span> and all of its
+              tasks, exams, topic mappings and chat history will be permanently deleted. This cannot
+              be undone.
+            </p>
+            {deleteError && (
+              <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700">
+                {deleteError}
+              </p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setPlanToDelete(null)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDeleteConfirmed}
+                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+              >
+                {deleting ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create Plan Wizard Modal */}
       {showCreateWizard && (

@@ -932,8 +932,55 @@ Role Guidelines:
  */
 export async function deleteStudyPlan(planId, userId) {
   try {
-    await supabase.from("study_plans").delete().eq("id", planId).eq("user_id", userId);
+    const owner = String(userId);
+
+    // 1. Ownership check FIRST — child tables are deleted by plan_id only,
+    //    so we must be sure this plan belongs to the requesting user.
+    const { data: plan, error: findErr } = await supabase
+      .from("study_plans")
+      .select("id")
+      .eq("id", planId)
+      .eq("user_id", owner)
+      .maybeSingle();
+
+    if (findErr && findErr.code !== "PGRST205") throw findErr;
+
+    const memPlan = memoryStore.get(planId);
+    const ownsMemPlan = !!memPlan && String(memPlan.user_id) === owner;
+
+    if (!plan && !ownsMemPlan) {
+      return { success: false, notFound: true };
+    }
+
+    // 2. Delete everything that belongs to the plan (children first, so this
+    //    works even if the foreign keys are not ON DELETE CASCADE).
+    const childTables = [
+      "study_plan_chats",
+      "study_plan_tasks",
+      "study_plan_material_mappings",
+      "study_plan_exams",
+      "study_plan_documents", // only the plan<->document links; the uploaded documents themselves are kept
+    ];
+
+    for (const table of childTables) {
+      const { error } = await supabase.from(table).delete().eq("plan_id", planId);
+      // PGRST205 / 42P01 = table not migrated yet; nothing to delete there.
+      if (error && error.code !== "PGRST205" && error.code !== "42P01") {
+        throw new Error(`Failed to delete ${table}: ${error.message}`);
+      }
+    }
+
+    // 3. Delete the plan itself
+    const { error: planErr } = await supabase
+      .from("study_plans")
+      .delete()
+      .eq("id", planId)
+      .eq("user_id", owner);
+    if (planErr && planErr.code !== "PGRST205") throw planErr;
+
+    // 4. Clear in-memory fallback copy
     memoryStore.delete(planId);
+
     return { success: true };
   } catch (err) {
     console.error("[StudyPlanner] deleteStudyPlan error:", err);
