@@ -20,9 +20,12 @@ DEFAULT_CHUNK_OVERLAP = 75
 
 def extract_pdf(file_bytes: bytes) -> dict:
     try:
-        import fitz  # PyMuPDF
-    except ImportError as exc:
-        raise RuntimeError("Missing dependency 'pymupdf'. Install with: pip install pymupdf") from exc
+        import pymupdf as fitz
+    except ImportError:
+        try:
+            import fitz
+        except ImportError as exc:
+            raise RuntimeError("Missing dependency 'pymupdf'. Install with: pip install pymupdf") from exc
 
     try:
         document = fitz.open(stream=file_bytes, filetype="pdf")

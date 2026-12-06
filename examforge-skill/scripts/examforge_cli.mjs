@@ -12,6 +12,32 @@ const PRIMARY_MODEL = process.env.GEMINI_GENERATION_MODEL || "gemini-3.8-flash";
 const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
 const RETIRED_MODELS = new Set(["gemini-2.5-flash", "gemini-2.0-flash"]);
 const MAX_RAG_WORDS = 35000;
+const REQUEST_TIMEOUT_MS = 120000;
+
+export function readJsonFile(filePath, label = "JSON file") {
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`${label} not found: ${filePath}`);
+  }
+  const raw = fs.readFileSync(filePath, "utf8");
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Invalid JSON in ${label} (${filePath}): ${err.message}`);
+  }
+}
+
+export function parseJsonSafely(rawText) {
+  const cleaned = String(rawText || "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch (err) {
+    throw new Error(`Model returned invalid JSON: ${err.message}`);
+  }
+}
 
 export function buildModelChain() {
   const candidates = [PRIMARY_MODEL, FALLBACK_MODEL, "gemini-3.8-flash", "gemini-3.5-flash-lite"]
@@ -137,6 +163,7 @@ async function callGeminiWithRetry({ contents, systemInstruction, generationConf
             "Content-Type": "application/json",
             "x-goog-api-key": apiKey,
           },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           body: JSON.stringify(body),
         }
       );
@@ -203,16 +230,24 @@ function writeOrPrint(data, outPath) {
 
 async function runExam(args) {
   if (!args.extracted) throw new Error("--extracted <path> is required.");
-  const extracted = JSON.parse(fs.readFileSync(args.extracted, "utf8"));
+  const extracted = readJsonFile(args.extracted, "Extracted document JSON");
   const docs = extracted.documents || [];
   if (!docs.length) throw new Error("No documents found in extracted JSON.");
 
-  const total = Number(args.total || 10);
+  const total = Number(args.total ?? 10);
+  if (!Number.isInteger(total) || total < 1 || total > 100) {
+    throw new Error("--total must be an integer between 1 and 100.");
+  }
   const mcq = args.mcq !== undefined ? Number(args.mcq) : Math.round(total * 0.5);
   const shortQ = args.short !== undefined ? Number(args.short) : Math.round(total * 0.3);
   const longQ = args.long !== undefined ? Number(args.long) : Math.max(0, total - mcq - shortQ);
-  if (mcq + shortQ + longQ !== total) {
-    throw new Error(`mcq (${mcq}) + short (${shortQ}) + long (${longQ}) must equal total (${total}).`);
+  if (
+    !Number.isInteger(mcq) || mcq < 0 ||
+    !Number.isInteger(shortQ) || shortQ < 0 ||
+    !Number.isInteger(longQ) || longQ < 0 ||
+    mcq + shortQ + longQ !== total
+  ) {
+    throw new Error(`mcq (${mcq}) + short (${shortQ}) + long (${longQ}) must equal total (${total}) with non-negative integers.`);
   }
 
   const difficulty = (args.difficulty || "medium").toLowerCase();
@@ -256,7 +291,7 @@ ${context}`;
         responseSchema: examResponseSchema,
       },
     });
-    const parsed = JSON.parse(raw);
+    const parsed = parseJsonSafely(raw);
     allQuestions.push(...(parsed.questions || []));
   }
 
@@ -265,8 +300,10 @@ ${context}`;
 
 async function runSummarize(args) {
   if (!args.extracted) throw new Error("--extracted <path> is required.");
-  const extracted = JSON.parse(fs.readFileSync(args.extracted, "utf8"));
-  const context = (extracted.documents || [])
+  const extracted = readJsonFile(args.extracted, "Extracted document JSON");
+  const docs = extracted.documents || [];
+  if (!docs.length) throw new Error("No documents found in extracted JSON.");
+  const context = docs
     .map((d) => `### ${d.filename}\n${selectContextChunks(d.chunks)}`)
     .join("\n\n");
 
@@ -281,7 +318,7 @@ async function runDiscuss(args) {
   if (!args.question || !args.message) throw new Error("--question and --message are required.");
   let contextNote = "";
   if (args.extracted) {
-    const extracted = JSON.parse(fs.readFileSync(args.extracted, "utf8"));
+    const extracted = readJsonFile(args.extracted, "Extracted document JSON");
     contextNote = (extracted.documents || [])
       .map((d) => selectContextChunks(d.chunks, args.message, 8000))
       .join("\n\n");
@@ -289,7 +326,7 @@ async function runDiscuss(args) {
 
   const prompt = `Question: ${args.question}\nReference Answer: ${args.answer || "N/A"}\n${contextNote ? `\nSource Context:\n${contextNote}\n` : ""}\nStudent Query: ${args.message}`;
   const text = await callGeminiWithRetry({
-    systemInstruction: "You are ExamForge's AI Study Tutor. Explain clearly, concisely, and stay grounded in the provided source context.",
+    systemInstruction: "You are ExamForge's AI Study Tutor. Explain clearly, concisely, and stay grounded in the provided source context. If the source context does not cover the student's question, explicitly state that it is not covered in the provided material.",
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: { temperature: 0.4 },
   });
@@ -298,21 +335,165 @@ async function runDiscuss(args) {
 
 async function runPlan(args) {
   if (!args.config) throw new Error("--config <path> is required.");
-  const cfg = JSON.parse(fs.readFileSync(args.config, "utf8"));
+  const cfg = readJsonFile(args.config, "Study planner config JSON");
+  if (!cfg || !Array.isArray(cfg.exams) || cfg.exams.length === 0) {
+    throw new Error("Study planner config must include a non-empty 'exams' array.");
+  }
   let materialSummary = "";
   if (args.extracted) {
-    const extracted = JSON.parse(fs.readFileSync(args.extracted, "utf8"));
+    const extracted = readJsonFile(args.extracted, "Extracted document JSON");
     materialSummary = (extracted.documents || [])
       .map((d) => `${d.filename} (${d.page_count} pages):\n${selectContextChunks(d.chunks, "", 6000)}`)
       .join("\n\n");
   }
 
-  const prompt = `Create a structured JSON study plan with daily_tasks, material_mappings, missing_topics, and ai_rationale.\nConfig:\n${JSON.stringify(cfg, null, 2)}\n${materialSummary ? `\nMaterials:\n${materialSummary}` : ""}`;
+  const prompt = `Create a structured JSON study plan with title, daily_study_hours, preferred_days, daily_tasks (each with id, scheduled_date, subject, topic, task_type, title, estimated_minutes, status="pending"), material_mappings, missing_topics, and ai_rationale.\nConfig:\n${JSON.stringify(cfg, null, 2)}\n${materialSummary ? `\nMaterials:\n${materialSummary}` : ""}`;
   const raw = await callGeminiWithRetry({
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
   });
-  writeOrPrint(JSON.parse(raw), args.out);
+  writeOrPrint(parseJsonSafely(raw), args.out);
+}
+
+async function runReschedule(args) {
+  if (!args.plan) throw new Error("--plan <study_plan.json> is required.");
+  const plan = readJsonFile(args.plan, "Study plan JSON");
+  const newDailyHours = args.hours ? Number(args.hours) : plan.daily_study_hours || 3;
+  const newPreferredDays = args.days
+    ? String(args.days).split(",").map((d) => d.trim()).filter(Boolean)
+    : plan.preferred_days || ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+  const tasks = plan.tasks || plan.daily_tasks || [];
+  if (!Array.isArray(tasks) || tasks.length === 0) {
+    throw new Error("Study plan contains no tasks to reschedule.");
+  }
+  const completed = tasks.filter((t) => t.status === "completed");
+  const pending = tasks.filter((t) => t.status !== "completed");
+
+  const prompt = `Reschedule the pending study tasks below starting from today (${new Date().toISOString().split("T")[0]}).
+Keep all completed tasks unchanged and include them in daily_tasks. Distribute pending tasks across preferred days (${newPreferredDays.join(", ")}) within ${newDailyHours} hours/day.
+Return JSON with: { "daily_tasks": [...], "ai_rationale": "..." }.
+
+Completed tasks (${completed.length}):
+${JSON.stringify(completed)}
+
+Pending tasks (${pending.length}):
+${JSON.stringify(pending)}`;
+
+  const raw = await callGeminiWithRetry({
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
+  });
+  writeOrPrint(parseJsonSafely(raw), args.out);
+}
+
+async function runStudyChat(args) {
+  if (!args.plan || !args.message) throw new Error("--plan <study_plan.json> and --message <text> are required.");
+  const plan = readJsonFile(args.plan, "Study plan JSON");
+  const tasks = plan.tasks || plan.daily_tasks || [];
+  if (!plan.title && tasks.length === 0) {
+    throw new Error("Study plan JSON is empty or invalid (missing title and tasks).");
+  }
+
+  let materialContext = "";
+  if (args.extracted) {
+    const extracted = readJsonFile(args.extracted, "Extracted document JSON");
+    materialContext = (extracted.documents || [])
+      .map((d) => selectContextChunks(d.chunks, args.message, 8000))
+      .join("\n\n");
+  }
+
+  const prompt = `Active Study Plan: ${plan.title || "Study Plan"}
+Plan Rationale: ${plan.ai_rationale || "N/A"}
+Tasks Summary: ${JSON.stringify(tasks.slice(0, 20))}
+${materialContext ? `\nSource Materials:\n${materialContext}\n` : ""}
+Student Question: ${args.message}`;
+
+  const text = await callGeminiWithRetry({
+    systemInstruction: "You are ExamForge's AI Study Assistant. Help the student understand topics, prioritize tasks, and prepare effectively. Only reference tasks and completion statuses actually present in the provided plan.",
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.4 },
+  });
+  writeOrPrint(text, args.out);
+}
+
+export function buildLectureChunks(lectureJson) {
+  if (!lectureJson || typeof lectureJson !== "object") return [];
+  const bodyParts = [
+    lectureJson.summary ? `## Summary\n${lectureJson.summary}` : "",
+    lectureJson.organized_notes ? `## Notes\n${lectureJson.organized_notes}` : "",
+    lectureJson.raw_transcript ? `## Transcript\n${lectureJson.raw_transcript}` : "",
+  ].filter(Boolean);
+
+  if (bodyParts.length === 0) return [];
+
+  const rawText = [
+    lectureJson.title ? `# ${lectureJson.title}` : "",
+    ...bodyParts,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const words = rawText.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+
+  const chunks = [];
+  const size = 500;
+  const step = 425;
+  let idx = 0;
+  for (let start = 0; start < words.length; start += step) {
+    const slice = words.slice(start, start + size);
+    chunks.push({ page_number: 1, chunk_index: idx++, content: slice.join(" "), word_count: slice.length });
+    if (start + size >= words.length) break;
+  }
+  return chunks;
+}
+
+async function runLectureToExam(args) {
+  if (!args.lecture) throw new Error("--lecture <lecture_intelligence.json> is required.");
+  const lectureJson = readJsonFile(args.lecture, "Lecture intelligence JSON");
+  const chunks = buildLectureChunks(lectureJson);
+  if (chunks.length === 0) throw new Error("Lecture JSON contains no transcript or notes to generate questions from.");
+
+  const total = Number(args.total ?? 10);
+  if (!Number.isInteger(total) || total < 1 || total > 100) {
+    throw new Error("--total must be an integer between 1 and 100.");
+  }
+  const mcq = args.mcq !== undefined ? Number(args.mcq) : Math.round(total * 0.5);
+  const shortQ = args.short !== undefined ? Number(args.short) : Math.round(total * 0.3);
+  const longQ = args.long !== undefined ? Number(args.long) : Math.max(0, total - mcq - shortQ);
+  if (
+    !Number.isInteger(mcq) || mcq < 0 ||
+    !Number.isInteger(shortQ) || shortQ < 0 ||
+    !Number.isInteger(longQ) || longQ < 0 ||
+    mcq + shortQ + longQ !== total
+  ) {
+    throw new Error(`mcq (${mcq}) + short (${shortQ}) + long (${longQ}) must equal total (${total}) with non-negative integers.`);
+  }
+
+  const difficulty = (args.difficulty || "medium").toLowerCase();
+  const focusTopics = args.topics || "";
+  const context = selectContextChunks(chunks, focusTopics);
+
+  const prompt = `Generate exam questions ONLY from the lecture content below.
+Lecture: ${lectureJson.title || "Recorded Lecture"}
+Difficulty: ${difficulty}
+Focus Topics: ${focusTopics || "Key concepts from this lecture"}
+Exact counts required: ${mcq} MCQ, ${shortQ} short-answer, ${longQ} long-answer.
+
+LECTURE MATERIAL:
+${context}`;
+
+  const raw = await callGeminiWithRetry({
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: "application/json",
+      responseSchema: examResponseSchema,
+    },
+  });
+  const parsed = parseJsonSafely(raw);
+  writeOrPrint({ totalQuestions: (parsed.questions || []).length, difficulty, questions: parsed.questions || [] }, args.out);
 }
 
 async function runLecture(args) {
@@ -385,27 +566,41 @@ function runSelfTest() {
   if (chain[0] !== "gemini-3.8-flash" || chain.includes("gemini-2.5-flash")) {
     throw new Error(`Model chain test failed: ${JSON.stringify(chain)}`);
   }
-  console.log("ExamForge CLI self-test passed (allocation + model chain + schemas).");
+  const lectureChunks = buildLectureChunks({ title: "Test", summary: "Hello world", raw_transcript: "Testing lecture chunking." });
+  if (lectureChunks.length === 0) {
+    throw new Error("buildLectureChunks test failed");
+  }
+  console.log("ExamForge CLI self-test passed (allocation + model chain + lecture chunks + schemas).");
 }
 
 const args = parseArgs(process.argv.slice(2));
 const cmd = args._[0];
 
-if (args["self-test"]) {
-  runSelfTest();
-} else if (!cmd || args.help) {
-  console.log("Usage: node examforge_cli.mjs <exam|summarize|discuss|plan|lecture> [options] | --self-test");
-} else if (cmd === "exam") {
-  await runExam(args);
-} else if (cmd === "summarize") {
-  await runSummarize(args);
-} else if (cmd === "discuss") {
-  await runDiscuss(args);
-} else if (cmd === "plan") {
-  await runPlan(args);
-} else if (cmd === "lecture") {
-  await runLecture(args);
-} else {
-  console.error(`Unknown command: ${cmd}`);
+try {
+  if (args["self-test"]) {
+    runSelfTest();
+  } else if (!cmd || args.help) {
+    console.log("Usage: node examforge_cli.mjs <exam|summarize|discuss|plan|reschedule|study-chat|lecture|lecture-to-exam> [options] | --self-test");
+  } else if (cmd === "exam") {
+    await runExam(args);
+  } else if (cmd === "summarize") {
+    await runSummarize(args);
+  } else if (cmd === "discuss") {
+    await runDiscuss(args);
+  } else if (cmd === "plan") {
+    await runPlan(args);
+  } else if (cmd === "reschedule") {
+    await runReschedule(args);
+  } else if (cmd === "study-chat") {
+    await runStudyChat(args);
+  } else if (cmd === "lecture") {
+    await runLecture(args);
+  } else if (cmd === "lecture-to-exam") {
+    await runLectureToExam(args);
+  } else {
+    throw new Error(`Unknown command: ${cmd}`);
+  }
+} catch (err) {
+  console.error(`Error: ${err.message}`);
   process.exit(1);
 }

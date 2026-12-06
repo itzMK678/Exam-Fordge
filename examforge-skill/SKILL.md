@@ -1,6 +1,6 @@
-
+---
 name: ExamForge
-description: AI-powered academic exam generator, document summarizer, RAG study tutor, multi-exam study planner, and lecture intelligence assistant. Use when a user wants to generate customized exams (MCQs, short-answer, long-answer) from PDF/DOCX study materials, summarize documents, discuss exam questions with an AI tutor, build/reschedule a multi-exam study timetable, or analyze recorded audio/video lectures.
+description: AI-powered academic exam generator, document summarizer, RAG study tutor, multi-exam study planner (with smart rescheduling and study chat), and lecture intelligence assistant (including lecture-to-exam conversion). Use when a user wants to generate customized exams (MCQs, short-answer, long-answer) from PDF/DOCX study materials, summarize documents, discuss exam questions, build/reschedule a multi-exam study timetable, or analyze recorded audio/video lectures.
 ---
 
 # ExamForge
@@ -14,78 +14,87 @@ This skill enables an AI agent to run ExamForge's core academic workflows **stan
 ## 1. When to Activate This Skill
 
 Activate **ExamForge** whenever the user asks to:
-- Generate practice exams, quizzes, MCQs, short-answer, or long-answer questions from `.pdf` or `.docx` study materials.
-- Summarize a textbook chapter, lecture slide deck, or study document.
-- Discuss, explain, or tutor on a specific exam question using source-grounded context.
-- Build a personalized multi-exam study schedule, map syllabus topics against study files, or reschedule missed study tasks.
-- Transcribe and extract notes, topics, definitions, formulas, examples, and teacher-mentioned deadlines from recorded lectures (`.mp3`, `.wav`, `.m4a`, `.mp4`, `.webm`, `.mov`, `.aac`, `.ogg`).
+- Generate practice exams, quizzes, MCQs, short-answer, or long-answer questions from `.pdf` or `.docx` study materials (`exam`).
+- Summarize a textbook chapter, lecture slide deck, or study document (`summarize`).
+- Discuss, explain, or tutor on a specific exam question using source-grounded context (`discuss`).
+- Build a personalized multi-exam study schedule (`plan`), reschedule unfinished tasks (`reschedule`), or chat with an AI study-plan assistant (`study-chat`).
+- Transcribe and extract notes, topics, definitions, formulas, examples, and teacher-mentioned deadlines from recorded lectures (`lecture`), or convert an analyzed lecture directly into a practice exam (`lecture-to-exam`).
 
 ---
 
-## 2. Execution Modes & Prerequisites
+## 2. Standalone vs. Hosted Backend Feature Matrix
 
-### Mode A: Standalone Local Execution (Recommended for Agent Environments)
-Runs directly using the scripts in `scripts/` without needing Supabase or a hosted Express server:
-- **Runtime:** Node.js `>=18` (uses built-in `fetch`, zero npm dependencies required) and Python `>=3.10`.
-- **Python packages:** `pymupdf>=1.24.0`, `python-docx>=1.1.0` (see `requirements.txt`).
+| Feature | Standalone Skill Mode (`GEMINI_API_KEY` only) | Hosted ExamForge Backend (`Express + Supabase`) |
+|---|---|---|
+| PDF/DOCX Extraction & 500-word Chunking | **Yes** (`scripts/extract_document.py`) | Yes (Python FastAPI Worker) |
+| AI Exam Generator (Largest Remainder + Schema) | **Yes** (`examforge_cli.mjs exam`) | Yes (`POST /api/exams/generate`) |
+| Document Summarizer | **Yes** (`examforge_cli.mjs summarize`) | Yes (`POST /api/documents/summarize`) |
+| AI Question Tutor (Discussion) | **Yes** (`examforge_cli.mjs discuss`) | Yes (`POST /api/exams/discuss`) |
+| Multi-Exam Study Planner | **Yes** (`examforge_cli.mjs plan`) | Yes (`POST /api/study-planner`) |
+| Smart Rescheduling of Missed Tasks | **Yes** (`examforge_cli.mjs reschedule`) | Yes (`POST /api/study-planner/:id/reschedule`) |
+| AI Study Assistant Chat | **Yes** (`examforge_cli.mjs study-chat`) | Yes (`POST /api/study-planner/:id/chat`) |
+| Lecture Intelligence (Audio/Video Analysis) | **Yes** (`examforge_cli.mjs lecture`) | Yes (`POST /api/lectures/process-storage`) |
+| Lecture-to-Exam Conversion | **Yes** (`examforge_cli.mjs lecture-to-exam`) | Yes (`POST /api/lectures/:id/create-exam-session`) |
+| User Auth (Email/Password, Google OAuth, OTP) | **No** (Requires hosted backend) | **Yes** (`/api/auth/*`) |
+| AES-256-GCM Encrypted Exam/Chat History | **No** (Local JSON output only) | **Yes** (Supabase PostgreSQL) |
+| Persistent `pgvector` Semantic Search | **No** (In-memory hybrid/keyword sampling) | **Yes** (`match_document_chunks` RPC) |
+| Browser `FFmpeg.wasm` Auto-Split + Storage | **No** (Use local `ffmpeg` CLI if needed) | **Yes** (`LectureUploadCard.jsx` + Supabase) |
+| Boss Admin Dashboard (`/boss`) | **No** (Requires hosted backend) | **Yes** (`/api/admin/*`) |
+
+> **Important:** Agensi.io does **not** host Express servers, Python FastAPI workers, or Supabase databases automatically. For Hosted Mode, deploy the backend externally and see `references/hosted-api.md`.
+
+---
+
+## 3. Prerequisites & Environment
+
+- **Runtime:** Node.js `>=18` (uses built-in `fetch`; zero npm dependencies required) and Python `>=3.10`.
+- **Python packages:** `pymupdf>=1.24.0`, `python-docx>=1.1.0` (`pip install -r requirements.txt`).
 - **Environment variable:** `GEMINI_API_KEY` (required). Optional: `GEMINI_GENERATION_MODEL` (default `gemini-3.8-flash`), `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`).
 
-### Mode B: Hosted ExamForge Backend (Optional)
-If the user wants persistent user accounts, encrypted exam history, multi-user auth, or Supabase Storage:
-- Requires an externally hosted ExamForge Express server, Python extraction worker, and Supabase project (see `references/hosted-api.md`).
-- Agensi does **not** host or run the Express/Supabase backend automatically.
+If `GEMINI_API_KEY` is missing, stop and ask the user to set it before running Gemini commands.
 
 ---
 
-## 3. Agent Interaction & Information Gathering
+## 4. Agent Interaction & Sensible Defaults
 
-Ask clarifying questions **only** when required parameters are missing. Use sensible defaults otherwise:
+Ask clarifying questions **only** when required inputs are missing:
 
-| Workflow | Required Input | Sensible Defaults (Do Not Over-Ask) |
+| Workflow | Required Input | Sensible Defaults |
 |---|---|---|
-| **Exam Generation** | Source `.pdf` / `.docx` file(s) | `totalQuestions=10`, `difficulty="medium"`, proportional mix (`50%` MCQ, `30%` short, `20%` long), `includeAnswers=true` |
-| **Document Summary** | Source `.pdf` / `.docx` file | Concise structured Markdown summary with page references |
-| **AI Question Tutor** | Question text + user's question/confusion | Grounded in extracted document context if available |
-| **Study Planner** | Exam list (`name`, `subject`, `examDate`, `syllabus`) + optional docs | `dailyStudyHours=3`, all 7 days preferred |
-| **Lecture Intelligence** | Audio/video file (`.mp3`, `.wav`, `.m4a`, `.mp4`) | Full transcript, notes, topics, definitions, formulas, announcements |
-
-If `GEMINI_API_KEY` is missing from the environment, stop and ask the user to set `GEMINI_API_KEY` before running Gemini calls.
+| `exam` | Source `.pdf` / `.docx` file(s) | `total=10`, `difficulty=medium`, `50%` MCQ / `30%` short / `20%` long |
+| `summarize` | Source `.pdf` / `.docx` file(s) | Structured Markdown summary with page citations |
+| `discuss` | `--question` + `--message` | Grounded in extracted doc if `--extracted` is provided |
+| `plan` | `--config <planner_input.json>` | `dailyStudyHours=3`, all 7 days |
+| `reschedule` | `--plan <study_plan.json>` | Keeps plan's `daily_study_hours` and `preferred_days` |
+| `study-chat` | `--plan <study_plan.json>` + `--message` | Grounded in plan tasks + optional `--extracted` docs |
+| `lecture` | `--file <audio_or_video>` | Full transcript, notes, topics, definitions, formulas, deadlines |
+| `lecture-to-exam` | `--lecture <lecture_intelligence.json>` | `total=10`, `difficulty=medium`, `50%` MCQ / `30%` short / `20%` long |
 
 ---
 
-## 4. Step-by-Step Execution Workflows
+## 5. Complete CLI Usage & Examples
 
-### Workflow 1: Generate an Exam from PDF / DOCX
-1. **Extract & chunk documents** (preserves page numbers for citations and creates 500-word chunks with 75-word overlap):
-   ```bash
-   python scripts/extract_document.py --files "path/to/notes.pdf" --out "/tmp/extracted.json"
-   ```
-2. **Validate extraction**: Confirm `word_count > 0`. If the PDF is scanned/image-only or password-protected, `extract_document.py` exits non-zero with an actionable error—report it to the user and stop.
-3. **Generate the exam** (uses ExamForge's Largest Remainder Method allocation + `examResponseSchema` JSON output):
-   ```bash
-   node scripts/examforge_cli.mjs exam \
-     --extracted "/tmp/extracted.json" \
-     --total 10 \
-     --mcq 5 --short 3 --long 2 \
-     --difficulty medium \
-     --topics "Thermodynamics, Entropy" \
-     --out "/tmp/exam.json"
-   ```
-4. **Validate output** before presenting:
-   - Verify `questions.length === total`.
-   - Verify every MCQ has non-empty `options` and a valid `correctAnswer`.
-   - Verify `sourcePages` references actual page numbers from the extracted document.
+### Workflow 1: Extract & Generate Exam (`exam`)
+```bash
+python scripts/extract_document.py --files "notes.pdf" "slides.docx" --out "/tmp/extracted.json"
 
-### Workflow 2: Summarize a Document
-1. Extract the document with `scripts/extract_document.py`.
-2. Run:
-   ```bash
-   node scripts/examforge_cli.mjs summarize --extracted "/tmp/extracted.json"
-   ```
-3. Deliver the structured Markdown summary directly.
+node scripts/examforge_cli.mjs exam \
+  --extracted "/tmp/extracted.json" \
+  --total 10 --mcq 5 --short 3 --long 2 \
+  --difficulty medium \
+  --topics "Thermodynamics, Entropy" \
+  --out "/tmp/exam.json"
+```
+**Validate before presenting:** Confirm `questions.length === total`, every MCQ has non-empty `options` and `correctAnswer`, and `sourcePages` matches actual pages in `extracted.json`.
 
-### Workflow 3: AI Question Tutor (Discussion)
-Run a grounded explanation for any question:
+### Workflow 2: Summarize Documents (`summarize`)
+```bash
+node scripts/examforge_cli.mjs summarize \
+  --extracted "/tmp/extracted.json" \
+  --out "/tmp/summary.md"
+```
+
+### Workflow 3: AI Question Tutor (`discuss`)
 ```bash
 node scripts/examforge_cli.mjs discuss \
   --question "What is the Second Law of Thermodynamics?" \
@@ -94,52 +103,76 @@ node scripts/examforge_cli.mjs discuss \
   --extracted "/tmp/extracted.json"
 ```
 
-### Workflow 4: Multi-Exam Study Planner
-1. Optionally extract syllabus/study PDFs with `scripts/extract_document.py`.
-2. Prepare a JSON config (see `references/schemas.md`) and run:
+### Workflow 4: Study Planner, Smart Rescheduling & Study Chat (`plan`, `reschedule`, `study-chat`)
+1. **Generate initial plan** (see `references/schemas.md` for `planner_input.json`):
    ```bash
    node scripts/examforge_cli.mjs plan \
      --config "/tmp/planner_input.json" \
      --extracted "/tmp/extracted.json" \
      --out "/tmp/study_plan.json"
    ```
-
-### Workflow 5: Lecture Intelligence (Audio / Video)
-1. For large videos (`.mp4`, `.mov`, `.webm`) or `.wav` files, if `ffmpeg` is available locally, extract mono 64 kbps MP3 first to reduce upload size:
+2. **Reschedule unfinished tasks** (e.g., user missed days or changed daily hours):
    ```bash
-   ffmpeg -i "lecture.mp4" -vn -ac 1 -b:a 64k -f mp3 "/tmp/lecture.mp3"
+   node scripts/examforge_cli.mjs reschedule \
+     --plan "/tmp/study_plan.json" \
+     --hours 4 \
+     --days "Monday,Tuesday,Wednesday,Thursday,Friday" \
+     --out "/tmp/rescheduled_plan.json"
    ```
-2. Run lecture analysis (uploads to Gemini File API, polls until `ACTIVE`, and generates structured JSON):
+3. **Chat with the AI Study Assistant** about the active plan:
+   ```bash
+   node scripts/examforge_cli.mjs study-chat \
+     --plan "/tmp/study_plan.json" \
+     --extracted "/tmp/extracted.json" \
+     --message "What should I prioritize before Friday's midterm?"
+   ```
+
+### Workflow 5: Lecture Intelligence & Lecture-to-Exam (`lecture`, `lecture-to-exam`)
+1. **Analyze a lecture recording:**
    ```bash
    node scripts/examforge_cli.mjs lecture \
-     --file "/tmp/lecture.mp3" \
+     --file "lecture.mp3" \
      --out "/tmp/lecture_intelligence.json"
    ```
+2. **Convert the analyzed lecture into a practice exam:**
+   ```bash
+   node scripts/examforge_cli.mjs lecture-to-exam \
+     --lecture "/tmp/lecture_intelligence.json" \
+     --total 10 --mcq 6 --short 2 --long 2 \
+     --difficulty medium \
+     --out "/tmp/lecture_exam.json"
+   ```
+
+#### Audio Splitting Limitations & Alternatives
+- **Standalone CLI behavior:** `examforge_cli.mjs lecture` reads the audio/video file into memory and uploads it directly to the Gemini File API (`POST /upload/v1beta/files`). Unlike the hosted web app's browser `FFmpeg.wasm` pipeline, the standalone Node CLI does **not** bundle FFmpeg or automatically split multi-hour files.
+- **Limitation:** Very large raw video/WAV files (e.g., >500 MB–2 GB) can hit Node memory limits or upload timeouts.
+- **Recommended Alternatives:**
+  1. **Compress locally with `ffmpeg` first (recommended):** Convert video or WAV to 64 kbps mono MP3 before calling `lecture`:
+     ```bash
+     ffmpeg -i "lecture.mp4" -vn -ac 1 -b:a 64k -f mp3 "/tmp/lecture.mp3"
+     ```
+  2. **Split multi-hour recordings locally with `ffmpeg`:** Split into 30-minute segments (`1800`s) and run `lecture` on each segment in order:
+     ```bash
+     ffmpeg -i "/tmp/lecture.mp3" -f segment -segment_time 1800 -c copy "/tmp/part_%03d.mp3"
+     ```
+  3. **Use Hosted ExamForge Web App:** The hosted frontend automatically runs `FFmpeg.wasm` in the browser, splits audio above the Supabase bucket limit (50 MB default), and combines segment transcripts with cumulative `MM:SS` timestamp offsets on the backend.
 
 ---
 
-## 5. Error Handling & Edge Cases
+## 6. Error Handling & Output Formatting
 
-- **Scanned / Encrypted PDF:** `extract_document.py` rejects image-only PDFs (0 selectable words) and encrypted PDFs. Ask the user to provide an OCR-processed or unlocked PDF.
-- **Gemini `503` / `429` (High Demand / Rate Limit):** `examforge_cli.mjs` automatically retries up to 3 times per model with exponential backoff + jitter (respecting `Retry-After`), then falls back from `gemini-3.8-flash` to `gemini-3.5-flash-lite`.
-- **Gemini `400` / `401` / `403` / `404`:** Permanent errors are not retried; surface the exact status/message (without exposing `GEMINI_API_KEY`).
-- **Missing Python dependencies:** Run `pip install -r requirements.txt` if `fitz` (`pymupdf`) or `docx` (`python-docx`) is missing.
-
----
-
-## 6. Output Formatting
-
-- **Exams:** Present a clean Markdown exam paper grouped by section (MCQs, Short Answer, Long Answer). Include answers, explanations, and `Source: Page(s) ...` only when requested (or in a collapsible/separate Answer Key section).
-- **Study Plans:** Present a Markdown table of daily sessions (`Date`, `Subject`, `Topic`, `Duration`, `Task Type`, `Source Pages`) plus missing-topic warnings.
-- **Lectures:** Present `Summary`, `Topics`, `Key Definitions & Formulas`, `Teacher-Mentioned Deadlines/Announcements`, and `Organized Notes` with `[MM:SS]` timestamps.
+- **Scanned / Encrypted PDF:** `extract_document.py` exits non-zero with a clear error; ask the user for an OCR-processed or unlocked PDF.
+- **Gemini `503` / `429`:** `examforge_cli.mjs` retries up to 3 times per model with exponential backoff + jitter (respecting `Retry-After`) and falls back from `gemini-3.8-flash` to `gemini-3.5-flash-lite`.
+- **Gemini `400` / `401` / `403` / `404`:** Permanent errors fail fast without retrying; never expose `GEMINI_API_KEY`.
+- **Output Formatting:** Present exams grouped by MCQ / Short / Long with an optional Answer Key and `Source: Page(s) ...`; present study plans as Markdown tables; present lectures with `Summary`, `Topics`, `Definitions & Formulas`, `Teacher-Mentioned Deadlines`, and `Organized Notes` with `[MM:SS]` timestamps.
 
 ---
 
 ## 7. Supporting Files
 
-- `scripts/extract_document.py` — PDF/DOCX text extractor and 500-word/75-overlap chunker.
-- `scripts/examforge_cli.mjs` — Standalone Node.js CLI for Exam Generation, Summarization, Tutor Discussion, Study Planning, and Lecture Intelligence.
-- `references/schemas.md` — Exact JSON schemas, allocation rules, and input templates.
-- `references/hosted-api.md` — Guide for connecting to a hosted ExamForge + Supabase backend.
+- `scripts/extract_document.py` — PDF/DOCX extractor & 500-word/75-overlap chunker.
+- `scripts/examforge_cli.mjs` — Standalone CLI (`exam`, `summarize`, `discuss`, `plan`, `reschedule`, `study-chat`, `lecture`, `lecture-to-exam`, `--self-test`).
+- `references/schemas.md` — Exact JSON schemas & input templates.
+- `references/hosted-api.md` — Hosted Express + Supabase REST API integration guide.
 - `requirements.txt` — Python dependencies (`pymupdf`, `python-docx`).
-- `.env.example` — Required and optional environment variables.
+- `.env.example` — Environment variable template.
