@@ -5,6 +5,7 @@ import {
   handleListStudyPlans,
   handleGetStudyPlan,
   handleCreateStudyPlan,
+  handleProcessStoredStudyDocuments,
   handleAnalyzeTopics,
   handleAddTaskToPlan,
   handleUpdateTaskStatus,
@@ -20,6 +21,7 @@ router.use(requireAuth);
 
 router.get("/", handleListStudyPlans);
 router.post("/", uploadDocuments.array("files"), handleCreateStudyPlan);
+router.post("/process-storage", handleProcessStoredStudyDocuments);
 router.post("/analyze-topics", uploadDocuments.array("files"), handleAnalyzeTopics);
 router.get("/:id", handleGetStudyPlan);
 router.delete("/:id", handleDeleteStudyPlan);

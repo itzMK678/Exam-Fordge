@@ -1,10 +1,13 @@
 import fs from "fs";
+import os from "os";
+import pathUtil from "path";
 import { randomUUID } from "crypto";
 
 import { supabase } from "./supabase.service.js";
 import { extractFile } from "./extraction.service.js";
 import { createDocumentChunks } from "./chunking.service.js";
 import { saveDocumentChunks, deleteDocumentChunks } from "./vector.service.js";
+import { isSafeUserStoragePath } from "../utils/file.utils.js";
 
 const INSERT_BATCH_SIZE = 100;
 
@@ -177,5 +180,62 @@ export async function processDocument(file, userId) {
         console.warn(`[${file.originalname}] Could not delete temp file ${file.path}:`, cleanupErr.message);
       }
     }
+  }
+}
+
+/**
+ * Download a file from Supabase Storage (study-documents bucket) and process it
+ * via Python worker + chunking + vector storage.
+ */
+export async function processStoredDocumentFile({
+  path,
+  filename,
+  fileSize,
+  mimeType,
+  userId,
+  cleanupStorage = false,
+}) {
+  if (!isSafeUserStoragePath(path, userId)) {
+    throw new Error("Access denied: Storage path does not belong to authenticated user.");
+  }
+
+  const { data: fileBlob, error: downloadError } = await supabase.storage
+    .from("study-documents")
+    .download(path);
+
+  if (downloadError || !fileBlob) {
+    throw new Error(`Failed to download file from storage: ${downloadError?.message || "File not found"}`);
+  }
+
+  const tempPath = pathUtil.join(
+    os.tmpdir(),
+    `examforge_${Date.now()}_${randomUUID()}_${pathUtil.basename(path)}`
+  );
+
+  try {
+    const arrayBuffer = await fileBlob.arrayBuffer();
+    await fs.promises.writeFile(tempPath, Buffer.from(arrayBuffer));
+
+    const resolvedName = filename || pathUtil.basename(path);
+    const mockFile = {
+      originalname: resolvedName,
+      mimetype:
+        mimeType ||
+        (resolvedName.toLowerCase().endsWith(".pdf")
+          ? "application/pdf"
+          : "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+      size: fileSize || arrayBuffer.byteLength,
+      path: tempPath,
+    };
+
+    const docResult = await processDocument(mockFile, userId);
+
+    if (cleanupStorage) {
+      await supabase.storage.from("study-documents").remove([path]).catch(() => {});
+    }
+
+    return docResult;
+  } finally {
+    await fs.promises.unlink(tempPath).catch(() => {});
   }
 }

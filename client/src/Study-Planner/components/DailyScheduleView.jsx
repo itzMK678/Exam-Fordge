@@ -20,18 +20,27 @@ export default function DailyScheduleView({
   onTaskUpdated,
   onOpenAssistantWithTopic,
 }) {
+  const tasks = plan?.tasks || [];
   const todayStr = new Date().toISOString().split("T")[0];
-  const [selectedDate, setSelectedDate] = useState(initialSelectedDate || todayStr);
+  const defaultDate = tasks.some((t) => t.scheduled_date === todayStr)
+    ? todayStr
+    : tasks[0]?.scheduled_date || todayStr;
+  const [selectedDate, setSelectedDate] = useState(initialSelectedDate || defaultDate);
   const [prevInitialDate, setPrevInitialDate] = useState(initialSelectedDate);
+  const [prevPlanId, setPrevPlanId] = useState(plan?.id);
   if (initialSelectedDate && initialSelectedDate !== prevInitialDate) {
     setPrevInitialDate(initialSelectedDate);
     setSelectedDate(initialSelectedDate);
+  } else if (plan?.id && plan.id !== prevPlanId) {
+    setPrevPlanId(plan.id);
+    if (!initialSelectedDate) {
+      setSelectedDate(defaultDate);
+    }
   }
   const [editingNotesTaskId, setEditingNotesTaskId] = useState(null);
   const [taskNotesInput, setTaskNotesInput] = useState("");
   const [updatingTaskId, setUpdatingTaskId] = useState(null);
 
-  const tasks = plan?.tasks || [];
   const daysTasks = tasks.filter((t) => t.scheduled_date === selectedDate);
   const completedCount = daysTasks.filter((t) => t.status === "completed").length;
   const dayProgress = daysTasks.length > 0 ? Math.round((completedCount / daysTasks.length) * 100) : 0;

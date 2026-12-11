@@ -210,6 +210,7 @@ export default function StudyPlannerPage({ hideNavbar = false }) {
 
   const handlePlanCreated = (newPlan) => {
     setShowCreateWizard(false);
+    setSelectedDate(null);
     setPlans((prev) => [newPlan, ...prev]);
     setActivePlanId(newPlan.id);
     setActivePlan(newPlan);

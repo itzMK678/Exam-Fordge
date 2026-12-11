@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { uploadDocumentDirect } from "../../Lecture-Intelligence/services/storageUpload";
 import {
   X,
   Plus,
@@ -38,6 +39,10 @@ export default function CreateStudyPlanWizard({ onClose, onPlanCreated }) {
   const [existingDocs, setExistingDocs] = useState([]);
   const [selectedDocIds, setSelectedDocIds] = useState([]);
   const [uploadedFiles, setUploadedFiles] = useState([]);
+  const [processedFileMap, setProcessedFileMap] = useState({}); // { [fileKey]: documentId }
+  const [confirmedDocumentIds, setConfirmedDocumentIds] = useState([]);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStatusText, setUploadStatusText] = useState("");
   const [loadingExisting, setLoadingExisting] = useState(false);
 
   // STEP 2 & 3 STATE: Topics
@@ -110,41 +115,107 @@ export default function CreateStudyPlanWizard({ onClose, onPlanCreated }) {
     setUploadedFiles((prev) => [...prev, ...chosen]);
   };
 
+  const getFileKey = (file) => `${file.name}-${file.size}-${file.lastModified}`;
+
   const removeUploadedFile = (index) => {
     setUploadedFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
-  // Proceed to Step 2: Extract topics with AI
+  // Proceed to Step 2: Upload via Direct-to-Storage, extract/chunk via Python worker, and analyze topics
   const handleAnalyzeMaterials = async () => {
     setError(null);
 
     // If no files selected or uploaded, allow user to jump straight to manual topics!
     if (selectedDocIds.length === 0 && uploadedFiles.length === 0) {
+      setConfirmedDocumentIds([]);
       setStep(3);
       return;
     }
 
     setAnalyzingDocs(true);
+    setUploadProgress(0);
+    setUploadStatusText("");
+
     try {
-      const formData = new FormData();
-      formData.append("documentIds", JSON.stringify(selectedDocIds));
-      for (const file of uploadedFiles) {
-        formData.append("files", file);
+      const newlyProcessedIds = [];
+      const fallbackFiles = [];
+      const nextProcessedMap = { ...processedFileMap };
+
+      // 1. Upload & process each new file individually (bypasses Vercel 4.5 MB limit & prevents timeouts)
+      for (let i = 0; i < uploadedFiles.length; i++) {
+        const file = uploadedFiles[i];
+        const key = getFileKey(file);
+
+        // Reuse already-processed documentId so going Back/Forward never duplicates data
+        if (nextProcessedMap[key]) {
+          newlyProcessedIds.push(nextProcessedMap[key]);
+          continue;
+        }
+
+        try {
+          setUploadStatusText(`Uploading ${i + 1}/${uploadedFiles.length}: ${file.name}...`);
+          const storageMeta = await uploadDocumentDirect(file, (pct) => {
+            const overall = Math.round(((i + pct / 100) / uploadedFiles.length) * 100);
+            setUploadProgress(overall);
+          });
+
+          setUploadStatusText(`Extracting & chunking ${file.name}...`);
+          const processRes = await fetch(`${API_URL}/api/study-planner/process-storage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ files: [storageMeta] }),
+          });
+
+          const processJson = await processRes.json();
+          if (!processRes.ok || !processJson.success || !processJson.documents?.[0]?.id) {
+            throw new Error(processJson.message || `Failed to process ${file.name}.`);
+          }
+
+          const docId = processJson.documents[0].id;
+          nextProcessedMap[key] = docId;
+          newlyProcessedIds.push(docId);
+        } catch (directErr) {
+          console.warn(`Direct storage upload failed for ${file.name}, queueing multipart fallback:`, directErr.message);
+          fallbackFiles.push(file);
+        }
       }
 
-      const res = await fetch(`${API_URL}/api/study-planner/analyze-topics`, {
-        method: "POST",
-        credentials: "include",
-        body: formData,
-      });
+      setProcessedFileMap(nextProcessedMap);
+
+      const allDocumentIds = [...new Set([...selectedDocIds, ...newlyProcessedIds])];
+      setUploadStatusText("Identifying syllabus topics with AI...");
+
+      let res;
+      if (fallbackFiles.length > 0) {
+        const formData = new FormData();
+        formData.append("documentIds", JSON.stringify(allDocumentIds));
+        for (const file of fallbackFiles) {
+          formData.append("files", file);
+        }
+        res = await fetch(`${API_URL}/api/study-planner/analyze-topics`, {
+          method: "POST",
+          credentials: "include",
+          body: formData,
+        });
+      } else {
+        res = await fetch(`${API_URL}/api/study-planner/analyze-topics`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ documentIds: allDocumentIds }),
+        });
+      }
 
       const json = await res.json();
       if (!res.ok) throw new Error(json.message || "Failed to analyze study materials.");
 
       const extractedDocs = json.data?.documents || [];
       const extractedTopicsList = [];
+      const resolvedDocIds = new Set(allDocumentIds);
 
       extractedDocs.forEach((doc) => {
+        if (doc.documentId) resolvedDocIds.add(doc.documentId);
         (doc.topics || []).forEach((t, idx) => {
           extractedTopicsList.push({
             id: `topic-${doc.documentId || doc.filename}-${idx}-${Date.now()}`,
@@ -159,12 +230,15 @@ export default function CreateStudyPlanWizard({ onClose, onPlanCreated }) {
         });
       });
 
+      setConfirmedDocumentIds([...resolvedDocIds]);
       setDetectedTopics(extractedTopicsList);
       setStep(2);
     } catch (err) {
       setError(err.message);
     } finally {
       setAnalyzingDocs(false);
+      setUploadProgress(0);
+      setUploadStatusText("");
     }
   };
 
@@ -268,23 +342,29 @@ export default function CreateStudyPlanWizard({ onClose, onPlanCreated }) {
         ? examDate
         : computeFutureIsoDate(daysRemaining);
 
-      const formData = new FormData();
-      formData.append("title", planTitle);
-      formData.append("subject", subject);
-      formData.append("daysRemaining", String(daysRemaining));
-      formData.append("examDate", calculatedDate);
-      formData.append("dailyStudyHours", String(dailyHours));
-      formData.append("topics", JSON.stringify(activeConfirmedTopics));
-      formData.append("existingDocumentIds", JSON.stringify(selectedDocIds));
-
-      for (const file of uploadedFiles) {
-        formData.append("files", file);
-      }
+      // All uploadedFiles were already uploaded & chunked into document IDs in Step 1;
+      // only pass deduplicated existingDocumentIds so we never re-upload or duplicate documents.
+      const finalDocIds = [
+        ...new Set([
+          ...selectedDocIds,
+          ...confirmedDocumentIds,
+          ...uploadedFiles.map((f) => processedFileMap[getFileKey(f)]).filter(Boolean),
+        ]),
+      ];
 
       const res = await fetch(`${API_URL}/api/study-planner`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: formData,
+        body: JSON.stringify({
+          title: planTitle,
+          subject,
+          daysRemaining: Number(daysRemaining),
+          examDate: calculatedDate,
+          dailyStudyHours: Number(dailyHours),
+          topics: activeConfirmedTopics,
+          existingDocumentIds: finalDocIds,
+        }),
       });
 
       const json = await res.json();
@@ -512,7 +592,10 @@ export default function CreateStudyPlanWizard({ onClose, onPlanCreated }) {
                 {analyzingDocs ? (
                   <>
                     <Loader2 size={15} className="animate-spin" />
-                    <span>Analyzing Documents with AI...</span>
+                    <span>
+                      {uploadStatusText || "Analyzing Documents with AI..."}
+                      {uploadProgress > 0 && uploadProgress < 100 ? ` (${uploadProgress}%)` : ""}
+                    </span>
                   </>
                 ) : (
                   <>

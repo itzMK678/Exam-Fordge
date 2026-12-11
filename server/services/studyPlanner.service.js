@@ -158,36 +158,47 @@ export async function extractDocumentTopics({
   uploadedFiles = [],
 }) {
   const processedDocRecords = [];
-  const allDocIds = [...documentIds];
+  const rawDocIds = Array.isArray(documentIds) ? [...documentIds] : [];
 
   // 1. Process any newly uploaded files
   if (uploadedFiles && uploadedFiles.length > 0) {
     for (const file of uploadedFiles) {
       try {
         const docResult = await processDocument(file, userId);
-        allDocIds.push(docResult.documentId);
-        processedDocRecords.push({
-          id: docResult.documentId,
-          filename: docResult.filename,
-          pages: docResult.pageCount || 1,
-        });
+        const docId = docResult.id || docResult.documentId;
+        if (docId) {
+          rawDocIds.push(docId);
+          processedDocRecords.push({
+            id: docId,
+            filename: docResult.filename,
+            pages: docResult.page_count || docResult.pageCount || 1,
+          });
+        }
       } catch (err) {
         console.error(`[StudyPlanner] Failed to process document ${file.originalname}:`, err.message);
       }
     }
   }
 
+  const candidateDocIds = [...new Set(rawDocIds.filter(Boolean))];
+  if (candidateDocIds.length === 0) {
+    return { documents: [] };
+  }
+
+  // 2. Fetch document details scoped to the authenticated user (prevents cross-user data mixing)
+  const { data: docs } = await supabase
+    .from("documents")
+    .select("id, filename, file_type, page_count")
+    .in("id", candidateDocIds)
+    .eq("user_id", String(userId));
+
+  const ownedDocs = docs || [];
+  const allDocIds = ownedDocs.map((d) => d.id);
   if (allDocIds.length === 0) {
     return { documents: [] };
   }
 
-  // 2. Fetch document details and page samples
-  const { data: docs } = await supabase
-    .from("documents")
-    .select("id, filename, file_type, page_count")
-    .in("id", allDocIds);
-
-  const documentMap = new Map((docs || []).map((d) => [d.id, d]));
+  const documentMap = new Map(ownedDocs.map((d) => [d.id, d]));
 
   // Fetch page excerpts for topic identification
   const { data: pages } = await supabase
@@ -285,24 +296,39 @@ export async function createStudyPlan({
   subject = "",
 }) {
   const planId = randomUUID();
-  const processedDocIds = [...existingDocumentIds];
+  const rawDocIds = Array.isArray(existingDocumentIds) ? [...existingDocumentIds] : [];
   const processedDocRecords = [];
 
-  // Step 1: Process any newly uploaded files
+  // Step 1: Process any newly uploaded files (if legacy multipart was used)
   if (uploadedFiles && uploadedFiles.length > 0) {
     for (const file of uploadedFiles) {
       try {
         const docResult = await processDocument(file, userId);
-        processedDocIds.push(docResult.documentId);
-        processedDocRecords.push({
-          id: docResult.documentId,
-          filename: docResult.filename,
-          pages: docResult.pageCount || 1,
-        });
+        const docId = docResult.id || docResult.documentId;
+        if (docId) {
+          rawDocIds.push(docId);
+          processedDocRecords.push({
+            id: docId,
+            filename: docResult.filename,
+            pages: docResult.page_count || docResult.pageCount || 1,
+          });
+        }
       } catch (err) {
         console.error(`[StudyPlanner] Failed to process document ${file.originalname}:`, err.message);
       }
     }
+  }
+
+  // Verify ownership & deduplicate document IDs so plans never mix another user's or duplicate documents
+  const uniqueCandidateDocIds = [...new Set(rawDocIds.filter(Boolean))];
+  let processedDocIds = [];
+  if (uniqueCandidateDocIds.length > 0) {
+    const { data: ownedDocs } = await supabase
+      .from("documents")
+      .select("id")
+      .in("id", uniqueCandidateDocIds)
+      .eq("user_id", String(userId));
+    processedDocIds = (ownedDocs || []).map((d) => d.id);
   }
 
   // Step 2: Fetch document snippets & page outlines from public.documents / document_pages
@@ -480,20 +506,23 @@ Respond ONLY with valid JSON strictly matching this schema:
       responseMimeType: "application/json",
     });
 
-    const parsed = JSON.parse(text);
+    const parsed = parseJsonSafely(text);
+    if (!parsed || !Array.isArray(parsed.tasks) || parsed.tasks.length === 0) {
+      throw new Error("AI response did not include any scheduled tasks.");
+    }
     aiOutput = parsed;
   } catch (aiErr) {
     console.error("[StudyPlanner] Gemini generation failed:", aiErr.message);
-    // Fallback safe plan generator
-    aiOutput = generateFallbackSchedule(exams, todayStr, dailyStudyHours, preferredDays);
+    // Fallback safe plan generator using effectiveExams and confirmed topics
+    aiOutput = generateFallbackSchedule(effectiveExams, todayStr, dailyStudyHours, preferredDays, topics);
   }
 
   // Step 4: Persist into Supabase (or memory fallback)
   const planRecord = {
     id: planId,
     user_id: userId,
-    title: title || `${exams[0]?.subject || "Comprehensive"} Study Plan`,
-    description: description || `AI-generated study schedule for ${exams.length} upcoming exams.`,
+    title: title || `${effectiveExams[0]?.subject || "Comprehensive"} Study Plan`,
+    description: description || `AI-generated study schedule for ${effectiveExams.length} upcoming exam(s).`,
     daily_study_hours: dailyStudyHours,
     preferred_days: preferredDays,
     status: "active",
@@ -503,28 +532,74 @@ Respond ONLY with valid JSON strictly matching this schema:
     updated_at: new Date().toISOString(),
   };
 
+  const examRows = effectiveExams.map((e) => ({
+    id: randomUUID(),
+    plan_id: planId,
+    user_id: userId,
+    exam_name: e.exam_name,
+    subject: e.subject,
+    exam_date: normalizeDateStr(e.exam_date, calculatedExamDate),
+    test_type: e.test_type || "Midterm",
+    syllabus: e.syllabus || "",
+    included_chapters: e.included_chapters || "",
+    difficulty_level: e.difficulty_level || "Medium",
+    additional_instructions: e.additional_instructions || "",
+    created_at: new Date().toISOString(),
+  }));
+
+  const mappingRows = (aiOutput.mappings || []).map((m) => ({
+    id: randomUUID(),
+    plan_id: planId,
+    subject: m.subject || effectiveExams[0]?.subject || "General",
+    topic: m.topic,
+    subtopics: m.subtopics || [],
+    coverage_status: m.coverage_status || "covered",
+    document_name: m.document_name || null,
+    page_reference: m.page_reference || null,
+    complexity: m.complexity || "Medium",
+    estimated_hours: m.estimated_hours || 1.5,
+    is_overlapping: !!m.is_overlapping,
+    notes: m.notes || null,
+    created_at: new Date().toISOString(),
+  }));
+
+  const taskRows = (aiOutput.tasks || []).map((t, idx) => {
+    const scheduledDate = normalizeDateStr(t.scheduled_date, todayStr);
+    return {
+      id: randomUUID(),
+      plan_id: planId,
+      user_id: userId,
+      scheduled_date: scheduledDate,
+      day_of_week: t.day_of_week || getDayName(scheduledDate),
+      subject: t.subject || effectiveExams[0]?.subject || "General",
+      topic: t.topic || "Study Session",
+      subtopic: t.subtopic || null,
+      task_type: t.task_type || "learning",
+      title: t.title || `Study ${t.topic || "Topic"}`,
+      description: t.description || null,
+      document_name: t.document_name || null,
+      page_reference: t.page_reference || null,
+      estimated_minutes: Number(t.estimated_minutes) || 60,
+      actual_minutes: 0,
+      status: "pending",
+      notes: null,
+      order_index: idx,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+  });
+
   try {
     // 4.1 Insert plan
     const { error: planErr } = await supabase.from("study_plans").insert(planRecord);
     if (planErr && planErr.code !== "PGRST205") throw planErr;
 
     // 4.2 Insert exams
-    if (exams.length > 0) {
-      const examRows = exams.map((e) => ({
-        id: randomUUID(),
-        plan_id: planId,
-        user_id: userId,
-        exam_name: e.exam_name,
-        subject: e.subject,
-        exam_date: e.exam_date,
-        test_type: e.test_type || "Midterm",
-        syllabus: e.syllabus || "",
-        included_chapters: e.included_chapters || "",
-        difficulty_level: e.difficulty_level || "Medium",
-        additional_instructions: e.additional_instructions || "",
-        created_at: new Date().toISOString(),
-      }));
-      await supabase.from("study_plan_exams").insert(examRows);
+    if (examRows.length > 0) {
+      const { error: examErr } = await supabase.from("study_plan_exams").insert(examRows);
+      if (examErr && examErr.code !== "PGRST205") {
+        console.warn("[StudyPlanner] study_plan_exams insert warning:", examErr.message);
+      }
     }
 
     // 4.3 Insert document associations
@@ -536,77 +611,52 @@ Respond ONLY with valid JSON strictly matching this schema:
         user_id: userId,
         created_at: new Date().toISOString(),
       }));
-      await supabase.from("study_plan_documents").insert(docRows);
+      const { error: docErr } = await supabase.from("study_plan_documents").insert(docRows);
+      if (docErr && docErr.code !== "PGRST205") {
+        console.warn("[StudyPlanner] study_plan_documents insert warning:", docErr.message);
+      }
     }
 
     // 4.4 Insert material mappings
-    if (aiOutput.mappings && aiOutput.mappings.length > 0) {
-      const mappingRows = aiOutput.mappings.map((m) => ({
-        id: randomUUID(),
-        plan_id: planId,
-        subject: m.subject || exams[0]?.subject || "General",
-        topic: m.topic,
-        subtopics: m.subtopics || [],
-        coverage_status: m.coverage_status || "covered",
-        document_name: m.document_name || null,
-        page_reference: m.page_reference || null,
-        complexity: m.complexity || "Medium",
-        estimated_hours: m.estimated_hours || 1.5,
-        is_overlapping: !!m.is_overlapping,
-        notes: m.notes || null,
-        created_at: new Date().toISOString(),
-      }));
-      await supabase.from("study_plan_material_mappings").insert(mappingRows);
+    if (mappingRows.length > 0) {
+      const { error: mapErr } = await supabase.from("study_plan_material_mappings").insert(mappingRows);
+      if (mapErr && mapErr.code !== "PGRST205") {
+        console.warn("[StudyPlanner] study_plan_material_mappings insert warning:", mapErr.message);
+      }
     }
 
-    // 4.5 Insert tasks
-    if (aiOutput.tasks && aiOutput.tasks.length > 0) {
-      const taskRows = aiOutput.tasks.map((t, idx) => ({
-        id: randomUUID(),
-        plan_id: planId,
-        user_id: userId,
-        scheduled_date: t.scheduled_date,
-        day_of_week: t.day_of_week || getDayName(t.scheduled_date),
-        subject: t.subject || exams[0]?.subject || "General",
-        topic: t.topic,
-        subtopic: t.subtopic || null,
-        task_type: t.task_type || "learning",
-        title: t.title,
-        description: t.description || null,
-        document_name: t.document_name || null,
-        page_reference: t.page_reference || null,
-        estimated_minutes: t.estimated_minutes || 60,
-        actual_minutes: 0,
-        status: "pending",
-        notes: null,
-        order_index: idx,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      }));
-
-      // Insert in chunks of 50 to avoid payload size limits
+    // 4.5 Insert tasks in chunks of 50
+    if (taskRows.length > 0) {
       for (let i = 0; i < taskRows.length; i += 50) {
-        await supabase.from("study_plan_tasks").insert(taskRows.slice(i, i + 50));
+        const { error: taskErr } = await supabase
+          .from("study_plan_tasks")
+          .insert(taskRows.slice(i, i + 50));
+        if (taskErr && taskErr.code !== "PGRST205") {
+          console.warn("[StudyPlanner] study_plan_tasks insert warning:", taskErr.message);
+        }
       }
     }
   } catch (dbErr) {
     console.warn("[StudyPlanner] DB insert notice (fallback to memory):", dbErr.message);
   }
 
-  // Also cache in memoryStore for instant access
+  const totalMinutes = taskRows.reduce((sum, t) => sum + (t.estimated_minutes || 0), 0);
+
+  // Also cache in memoryStore for instant access using the exact same row IDs
   const fullPlan = {
     ...planRecord,
-    exams,
-    mappings: aiOutput.mappings || [],
-    tasks: (aiOutput.tasks || []).map((t, idx) => ({
-      id: randomUUID(),
-      plan_id: planId,
-      user_id: userId,
-      ...t,
-      status: "pending",
-      order_index: idx,
-    })),
+    exams: examRows,
+    mappings: mappingRows,
+    tasks: taskRows,
     documents: processedDocRecords,
+    stats: {
+      totalTasks: taskRows.length,
+      completedTasks: 0,
+      pendingTasks: taskRows.length,
+      progressPercentage: 0,
+      totalPlannedHours: Math.round((totalMinutes / 60) * 10) / 10,
+      completedHours: 0,
+    },
   };
   memoryStore.set(planId, fullPlan);
 
@@ -1016,34 +1066,91 @@ function enrichPlanSummary(p) {
   };
 }
 
-function generateFallbackSchedule(exams, todayStr, dailyHours, preferredDays) {
+function parseJsonSafely(rawText) {
+  if (!rawText) throw new Error("Empty AI response");
+  let text = String(rawText).trim();
+  if (text.startsWith("```")) {
+    text = text.replace(/^```[a-zA-Z]*\n?/, "").replace(/\n?```$/, "").trim();
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (match) {
+      return JSON.parse(match[0]);
+    }
+    throw new Error("Failed to parse AI JSON response");
+  }
+}
+
+function normalizeDateStr(value, fallbackDateStr) {
+  if (!value) return fallbackDateStr;
+  const raw = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().split("T")[0];
+  }
+  return fallbackDateStr;
+}
+
+function generateFallbackSchedule(exams, todayStr, dailyHours, preferredDays, confirmedTopics = []) {
   const tasks = [];
   const mappings = [];
   const startDate = new Date();
+  const safeExams = Array.isArray(exams) && exams.length > 0 ? exams : [
+    {
+      exam_name: "Exam Preparation",
+      subject: "General",
+      exam_date: new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0],
+      syllabus: confirmedTopics.map((t) => t.name).join(", ") || "Core Concepts & Foundations",
+    },
+  ];
 
-  exams.forEach((exam, examIdx) => {
+  safeExams.forEach((exam, examIdx) => {
     const examDate = new Date(exam.exam_date || Date.now() + 14 * 86400000);
     const diffDays = Math.max(1, Math.ceil((examDate - startDate) / (1000 * 60 * 60 * 24)));
 
-    // Generate 3-5 core topics
-    const rawSyllabus = exam.syllabus || "Core Topics";
-    const topicList = rawSyllabus.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean);
-    if (topicList.length === 0) topicList.push("Core Concepts & Foundations", "Practice Problems", "Exam Review");
+    const topicItems =
+      Array.isArray(confirmedTopics) && confirmedTopics.length > 0 && examIdx === 0
+        ? confirmedTopics.map((t) => ({
+            name: t.name,
+            subtopics: Array.isArray(t.subtopics) && t.subtopics.length > 0 ? t.subtopics : ["Theory", "Examples", "Exercises"],
+            documentName: t.documentName || "Uploaded Material",
+          }))
+        : (exam.syllabus || "Core Topics")
+            .split(/[,\n;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((name) => ({
+              name,
+              subtopics: ["Theory", "Examples", "Exercises"],
+              documentName: "Uploaded Material",
+            }));
 
-    topicList.forEach((topic, tIdx) => {
+    if (topicItems.length === 0) {
+      topicItems.push(
+        { name: "Core Concepts & Foundations", subtopics: ["Key Definitions"], documentName: "Uploaded Material" },
+        { name: "Practice Problems", subtopics: ["Sample Questions"], documentName: "Uploaded Material" },
+        { name: "Exam Review", subtopics: ["Revision"], documentName: "Uploaded Material" }
+      );
+    }
+
+    topicItems.forEach((topicObj, tIdx) => {
+      const topic = topicObj.name;
       mappings.push({
         subject: exam.subject,
         topic,
-        subtopics: ["Theory", "Examples", "Exercises"],
+        subtopics: topicObj.subtopics,
         coverage_status: "covered",
-        document_name: "Uploaded Material",
+        document_name: topicObj.documentName,
         page_reference: `Section ${tIdx + 1}`,
         complexity: tIdx % 2 === 0 ? "Medium" : "High",
         estimated_hours: 2.0,
         is_overlapping: false,
       });
 
-      const dayOffset = Math.min(diffDays - 1, (examIdx * 3) + tIdx + 1);
+      const dayOffset = Math.min(diffDays - 1, (examIdx * 3) + (tIdx % Math.max(1, diffDays)));
       const targetDate = new Date(startDate);
       targetDate.setDate(targetDate.getDate() + dayOffset);
       const dateStr = targetDate.toISOString().split("T")[0];
@@ -1053,13 +1160,13 @@ function generateFallbackSchedule(exams, todayStr, dailyHours, preferredDays) {
         day_of_week: getDayName(dateStr),
         subject: exam.subject,
         topic,
-        subtopic: "Foundations & Practice",
-        task_type: tIdx === topicList.length - 1 ? "revision" : "learning",
+        subtopic: topicObj.subtopics[0] || "Foundations & Practice",
+        task_type: tIdx === topicItems.length - 1 ? "revision" : "learning",
         title: `Study ${topic}`,
         description: `Deep dive into ${topic} for ${exam.exam_name}. Review definitions and solve sample problems.`,
-        document_name: "Uploaded Material",
-        page_reference: `Chapter ${tIdx + 1}`,
-        estimated_minutes: Math.round((dailyHours || 3) * 60 * 0.5),
+        document_name: topicObj.documentName,
+        page_reference: `Section ${tIdx + 1}`,
+        estimated_minutes: Math.max(30, Math.round((dailyHours || 3) * 60 * 0.5)),
       });
     });
 

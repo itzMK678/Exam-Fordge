@@ -9,6 +9,7 @@ import {
   chatWithStudyAssistant,
   deleteStudyPlan,
 } from "../services/studyPlanner.service.js";
+import { processStoredDocumentFile } from "../services/document.service.js";
 
 export async function handleListStudyPlans(req, res, next) {
   try {
@@ -39,6 +40,71 @@ export async function handleGetStudyPlan(req, res, next) {
     res.json({
       success: true,
       data: plan,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Process a directly-uploaded document from Supabase Storage for Study Planner
+ * (Extracts via Python worker, chunks text, and saves to DB without hitting Vercel body limits)
+ */
+export async function handleProcessStoredStudyDocuments(req, res, next) {
+  try {
+    const userId = req.user?.id || req.user?.sub;
+    const incoming = Array.isArray(req.body?.files)
+      ? req.body.files
+      : req.body?.path
+      ? [req.body]
+      : [];
+
+    if (!incoming.length) {
+      return res.status(400).json({
+        success: false,
+        message: "No document storage paths provided.",
+      });
+    }
+
+    const results = [];
+    for (const item of incoming) {
+      try {
+        const doc = await processStoredDocumentFile({
+          path: item.path,
+          filename: item.filename,
+          fileSize: item.fileSize,
+          mimeType: item.mimeType,
+          userId,
+          cleanupStorage: true,
+        });
+        results.push({ success: true, document: doc });
+      } catch (err) {
+        console.error(
+          `[StudyPlanner Storage Process Error] ${item.filename || item.path}:`,
+          err.message
+        );
+        results.push({
+          success: false,
+          filename: item.filename || item.path,
+          error: err.message,
+        });
+      }
+    }
+
+    const successful = results.filter((r) => r.success);
+    const failed = results.filter((r) => !r.success);
+
+    return res.status(failed.length === incoming.length ? 400 : 200).json({
+      success: failed.length === 0,
+      message:
+        failed.length === 0
+          ? "All study documents processed successfully."
+          : failed[0]?.error || "Some study documents could not be processed.",
+      total: incoming.length,
+      successful: successful.length,
+      failed: failed.length,
+      documents: successful.map((r) => r.document),
+      errors: failed,
     });
   } catch (err) {
     next(err);
