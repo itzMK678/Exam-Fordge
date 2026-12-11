@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   FileAudio,
@@ -15,6 +15,9 @@ import {
   Loader2,
   FileCheck,
   RefreshCw,
+  CheckSquare,
+  Square,
+  X,
 } from "lucide-react";
 import Navbar from "../Front-Page/components/Navbar";
 import LectureUploadCard from "./components/LectureUploadCard";
@@ -36,7 +39,13 @@ export default function DailyLecturePage({ hideNavbar = false }) {
   const [activeTab, setActiveTab] = useState("notes"); // 'notes', 'topics', 'transcript', 'nonacademic', 'chat', 'study'
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [retryingId, setRetryingId] = useState(null);
-  const [, setError] = useState("");
+  const [deletingId, setDeletingId] = useState(null);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [confirmModal, setConfirmModal] = useState(null);
+  const [error, setError] = useState("");
+  const confirmDialogRef = useRef(null);
 
   // Fetch single lecture detail (defined before fetchLectures)
   const fetchLectureDetail = useCallback(async (id, signal) => {
@@ -124,30 +133,118 @@ export default function DailyLecturePage({ hideNavbar = false }) {
     return () => clearInterval(interval);
   }, [lectures, selectedLecture, loadLectures, fetchLectureDetail]);
 
-  // 4. Delete lecture
-  const handleDeleteLecture = async (id, e) => {
-    e.stopPropagation();
-    if (!window.confirm("Are you sure you want to delete this lecture recording and all generated intelligence?")) {
-      return;
+  // Sync native <dialog> modal with confirmModal state
+  useEffect(() => {
+    const dialog = confirmDialogRef.current;
+    if (!dialog) return;
+    if (confirmModal && !dialog.open) {
+      dialog.showModal();
+    } else if (!confirmModal && dialog.open) {
+      dialog.close();
     }
+  }, [confirmModal]);
 
+  const applyDeletedIdsToState = useCallback(
+    (deletedIds) => {
+      const deletedSet = new Set(deletedIds);
+      const remaining = lectures.filter((l) => !deletedSet.has(l.id));
+      setLectures(remaining);
+      setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+
+      if (selectedLecture && deletedSet.has(selectedLecture.id)) {
+        if (remaining.length > 0) {
+          setSelectedLecture(remaining[0]);
+          fetchLectureDetail(remaining[0].id);
+        } else {
+          setSelectedLecture(null);
+        }
+      }
+    },
+    [lectures, selectedLecture, fetchLectureDetail]
+  );
+
+  // 4. Request single lecture deletion (opens confirmation modal)
+  const requestDeleteLecture = (lectureItem, e) => {
+    if (e) e.stopPropagation();
+    if (!lectureItem?.id) return;
+    setConfirmModal({
+      type: "single",
+      lecture: lectureItem,
+    });
+  };
+
+  // Execute confirmed single lecture deletion
+  const executeSingleDelete = async (lectureId) => {
+    setDeletingId(lectureId);
+    setError("");
     try {
-      const res = await fetch(`${API_URL}/api/lectures/${id}`, {
+      const res = await fetch(`${API_URL}/api/lectures/${lectureId}`, {
         method: "DELETE",
         credentials: "include",
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.message || "Failed to delete.");
+        throw new Error(data.message || "Failed to delete lecture.");
       }
-
-      setLectures((prev) => prev.filter((l) => l.id !== id));
-      if (selectedLecture?.id === id) {
-        setSelectedLecture(null);
-      }
+      applyDeletedIdsToState([lectureId]);
+      setConfirmModal(null);
     } catch (err) {
-      alert(err.message);
+      setError(err.message);
+      setConfirmModal(null);
+    } finally {
+      setDeletingId(null);
     }
+  };
+
+  // Execute confirmed bulk lecture deletion
+  const executeBulkDelete = async (ids) => {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    setIsBulkDeleting(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_URL}/api/lectures/bulk-delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ lectureIds: ids }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Failed to delete selected lectures.");
+      }
+      const deletedIds = Array.isArray(data.deletedIds) && data.deletedIds.length > 0 ? data.deletedIds : ids;
+      applyDeletedIdsToState(deletedIds);
+      setSelectionMode(false);
+      setSelectedIds([]);
+      setConfirmModal(null);
+    } catch (err) {
+      setError(err.message);
+      setConfirmModal(null);
+    } finally {
+      setIsBulkDeleting(false);
+    }
+  };
+
+  const toggleSelectLecture = (id, e) => {
+    if (e) e.stopPropagation();
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const selectOlderThanDays = (days) => {
+    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+    const oldIds = lectures
+      .filter((l) => {
+        const ts = new Date(l.created_at).getTime();
+        return Number.isFinite(ts) && ts < cutoff;
+      })
+      .map((l) => l.id);
+    setSelectedIds(oldIds);
+  };
+
+  const selectFailedLectures = () => {
+    setSelectedIds(lectures.filter((l) => l.status === "failed").map((l) => l.id));
   };
 
   // 5. Retry failed lecture processing
@@ -229,6 +326,24 @@ export default function DailyLecturePage({ hideNavbar = false }) {
           </div>
         )}
 
+        {/* Error Banner */}
+        {error && (
+          <div className="mb-6 flex items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+            <div className="flex items-center gap-2">
+              <AlertCircle size={16} className="shrink-0 text-rose-500" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setError("")}
+              className="rounded-lg p-1 text-rose-500 hover:bg-rose-100 transition cursor-pointer"
+              aria-label="Dismiss error"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         {/* Main Content Layout */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
           {/* LEFT SIDEBAR: Lecture List */}
@@ -237,7 +352,83 @@ export default function DailyLecturePage({ hideNavbar = false }) {
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 Your Lectures ({lectures.length})
               </h2>
+              {lectures.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectionMode((prev) => !prev);
+                    setSelectedIds([]);
+                  }}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                    selectionMode
+                      ? "bg-slate-200 text-slate-800 hover:bg-slate-300"
+                      : "text-slate-500 hover:bg-slate-200/70 hover:text-slate-800"
+                  }`}
+                >
+                  {selectionMode ? "Cancel" : "Clean Up"}
+                </button>
+              )}
             </div>
+
+            {selectionMode && lectures.length > 0 && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-3 space-y-2.5 shadow-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedIds(
+                        selectedIds.length === lectures.length ? [] : lectures.map((l) => l.id)
+                      )
+                    }
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                  >
+                    {selectedIds.length === lectures.length ? "Clear All" : "Select All"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectOlderThanDays(7)}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                  >
+                    Older than 7d
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectOlderThanDays(30)}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                  >
+                    Older than 30d
+                  </button>
+                  {lectures.some((l) => l.status === "failed") && (
+                    <button
+                      type="button"
+                      onClick={selectFailedLectures}
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                    >
+                      Failed
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={selectedIds.length === 0 || isBulkDeleting}
+                  onClick={() =>
+                    setConfirmModal({
+                      type: "bulk",
+                      ids: selectedIds,
+                    })
+                  }
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                >
+                  <Trash2 size={13} />
+                  <span>
+                    {selectedIds.length === 0
+                      ? "Select lectures to delete"
+                      : `Delete Selected (${selectedIds.length})`}
+                  </span>
+                </button>
+              </div>
+            )}
 
             {loadingList && (
               <div className="flex items-center justify-center py-12 text-xs text-slate-400">
@@ -255,34 +446,57 @@ export default function DailyLecturePage({ hideNavbar = false }) {
             <div className="space-y-2 max-h-[700px] overflow-y-auto pr-1">
               {lectures.map((item) => {
                 const isSelected = selectedLecture?.id === item.id;
+                const isChecked = selectedIds.includes(item.id);
                 const isProcessing = item.status === "processing" || item.status === "uploading";
                 const isFailed = item.status === "failed";
+                const isDeletingItem = deletingId === item.id;
 
                 return (
                   <div
                     key={item.id}
                     onClick={() => {
+                      if (selectionMode) {
+                        toggleSelectLecture(item.id);
+                        return;
+                      }
                       setSelectedLecture(item);
                       fetchLectureDetail(item.id);
                     }}
                     className={`group relative flex cursor-pointer items-start justify-between rounded-2xl border p-3.5 transition ${
-                      isSelected
+                      selectionMode && isChecked
+                        ? "border-rose-400 bg-rose-50/50 shadow-xs"
+                        : isSelected
                         ? "border-blue-500 bg-blue-50/40 shadow-xs"
                         : "border-slate-200 bg-white hover:border-blue-200 hover:bg-slate-50"
                     }`}
                   >
                     <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                      <div
-                        className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs ${
-                          isSelected ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        {item.file_type?.includes("video") || item.filename?.endsWith(".mp4") ? (
-                          <FileVideo size={14} />
-                        ) : (
-                          <FileAudio size={14} />
-                        )}
-                      </div>
+                      {selectionMode ? (
+                        <button
+                          type="button"
+                          onClick={(e) => toggleSelectLecture(item.id, e)}
+                          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:text-rose-600 cursor-pointer"
+                          aria-label={isChecked ? "Deselect lecture" : "Select lecture"}
+                        >
+                          {isChecked ? (
+                            <CheckSquare size={16} className="text-rose-600" />
+                          ) : (
+                            <Square size={16} />
+                          )}
+                        </button>
+                      ) : (
+                        <div
+                          className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs ${
+                            isSelected ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {item.file_type?.includes("video") || item.filename?.endsWith(".mp4") ? (
+                            <FileVideo size={14} />
+                          ) : (
+                            <FileAudio size={14} />
+                          )}
+                        </div>
+                      )}
 
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-bold text-slate-900 sm:text-sm">
@@ -318,27 +532,36 @@ export default function DailyLecturePage({ hideNavbar = false }) {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
-                      {isFailed && (
+                    {!selectionMode && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isFailed && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleRetryLecture(item.id, e)}
+                            disabled={retryingId === item.id}
+                            className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700 transition cursor-pointer"
+                            title="Retry AI Analysis"
+                            aria-label="Retry AI Analysis"
+                          >
+                            <RefreshCw size={13} className={retryingId === item.id ? "animate-spin" : ""} />
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={(e) => handleRetryLecture(item.id, e)}
-                          disabled={retryingId === item.id}
-                          className="text-rose-500 hover:text-rose-700 transition p-1"
-                          title="Retry AI Analysis"
+                          onClick={(e) => requestDeleteLecture(item, e)}
+                          disabled={isDeletingItem}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition disabled:opacity-50 cursor-pointer"
+                          title="Delete lecture"
+                          aria-label={`Delete ${item.title || item.filename}`}
                         >
-                          <RefreshCw size={13} className={retryingId === item.id ? "animate-spin" : ""} />
+                          {isDeletingItem ? (
+                            <Loader2 size={14} className="animate-spin text-rose-500" />
+                          ) : (
+                            <Trash2 size={14} />
+                          )}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeleteLecture(item.id, e)}
-                        className="text-slate-300 hover:text-rose-500 transition p-1"
-                        title="Delete recording"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -367,6 +590,15 @@ export default function DailyLecturePage({ hideNavbar = false }) {
                 <span className="mt-4 text-[11px] font-semibold text-amber-600 animate-pulse">
                   This page will automatically update once analysis is complete...
                 </span>
+                <button
+                  type="button"
+                  onClick={() => requestDeleteLecture(selectedLecture)}
+                  disabled={deletingId === selectedLecture.id}
+                  className="mt-6 flex items-center gap-2 rounded-xl border border-amber-300 bg-white px-4 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 hover:border-rose-300 transition disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 size={14} />
+                  <span>Delete Recording</span>
+                </button>
               </div>
             ) : selectedLecture.status === "failed" ? (
               <div className="rounded-3xl border border-rose-200 bg-rose-50 p-8 text-center text-rose-800">
@@ -407,13 +639,23 @@ export default function DailyLecturePage({ hideNavbar = false }) {
                     <Plus size={14} />
                     <span>Upload a Different Recording</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => requestDeleteLecture(selectedLecture)}
+                    disabled={deletingId === selectedLecture.id}
+                    className="flex items-center gap-2 rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-xs font-bold text-rose-700 hover:bg-rose-100/50 transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                    <span>Delete Lecture</span>
+                  </button>
                 </div>
               </div>
             ) : (
               <div className="space-y-6">
                 {/* Active Lecture Header Bar */}
                 <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div>
                       <span className="text-[10px] font-black uppercase tracking-wider text-blue-600">
                         Active Session
@@ -435,7 +677,20 @@ export default function DailyLecturePage({ hideNavbar = false }) {
                       </p>
                     </div>
 
-                   
+                    <button
+                      type="button"
+                      onClick={() => requestDeleteLecture(selectedLecture)}
+                      disabled={deletingId === selectedLecture.id}
+                      className="flex shrink-0 items-center gap-1.5 self-start rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs font-bold text-rose-600 transition hover:bg-rose-100 hover:border-rose-300 disabled:opacity-50 cursor-pointer"
+                      title="Delete this lecture"
+                    >
+                      {deletingId === selectedLecture.id ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Trash2 size={14} />
+                      )}
+                      <span>Delete Lecture</span>
+                    </button>
                   </div>
 
                   {/* Feature Navigation Tabs */}
@@ -516,6 +771,82 @@ export default function DailyLecturePage({ hideNavbar = false }) {
           </div>
         </div>
       </main>
+
+      {/* Accessible Native Delete Confirmation Modal */}
+      <dialog
+        ref={confirmDialogRef}
+        aria-labelledby="delete-lecture-dialog-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          if (!deletingId && !isBulkDeleting) {
+            setConfirmModal(null);
+          }
+        }}
+        onClose={() => setConfirmModal(null)}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-xl"
+      >
+        {confirmModal && (
+          <div className="space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-600">
+                <Trash2 size={20} />
+              </div>
+              <div>
+                <h1 id="delete-lecture-dialog-title" className="text-base font-black text-slate-900">
+                  {confirmModal.type === "bulk"
+                    ? `Delete ${confirmModal.ids.length} Old Lecture${confirmModal.ids.length === 1 ? "" : "s"}?`
+                    : "Delete Lecture Recording?"}
+                </h1>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  {confirmModal.type === "bulk"
+                    ? `This will permanently delete ${confirmModal.ids.length} selected lecture${confirmModal.ids.length === 1 ? "" : "s"}, their audio recordings, transcripts, notes, and AI tutor chats.`
+                    : `This will permanently delete "${confirmModal.lecture?.title || confirmModal.lecture?.filename}", its audio recording, transcript, notes, and AI tutor chats.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                autoFocus
+                disabled={Boolean(deletingId) || isBulkDeleting}
+                onClick={() => setConfirmModal(null)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingId) || isBulkDeleting}
+                onClick={() => {
+                  if (confirmModal.type === "bulk") {
+                    executeBulkDelete(confirmModal.ids);
+                  } else if (confirmModal.lecture?.id) {
+                    executeSingleDelete(confirmModal.lecture.id);
+                  }
+                }}
+                className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-rose-700 transition disabled:opacity-50 cursor-pointer"
+              >
+                {(deletingId || isBulkDeleting) ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={14} />
+                    <span>
+                      {confirmModal.type === "bulk"
+                        ? `Delete ${confirmModal.ids.length}`
+                        : "Delete"}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </div>
   );
 }

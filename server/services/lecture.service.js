@@ -763,6 +763,35 @@ export async function getLectureById(lectureId, userId) {
 }
 
 /**
+ * Clean up linked document chunks, document record, and storage files for a lecture
+ */
+async function cleanupLectureResources(lecture) {
+  if (!lecture) return;
+
+  if (lecture.document_id) {
+    try {
+      await deleteDocumentChunks(lecture.document_id);
+    } catch {
+      // Non-fatal cleanup
+    }
+    try {
+      await supabase.from("documents").delete().eq("id", lecture.document_id);
+    } catch {
+      // Non-fatal cleanup
+    }
+  }
+
+  const segmentPaths = parseStorageSegments(lecture).map((s) => s.path).filter(Boolean);
+  if (segmentPaths.length > 0) {
+    try {
+      await supabase.storage.from("lecture-recordings").remove(segmentPaths);
+    } catch {
+      // Non-fatal cleanup
+    }
+  }
+}
+
+/**
  * Delete a lecture, its storage file, and linked document chunks
  */
 export async function deleteLecture(lectureId, userId) {
@@ -777,32 +806,70 @@ export async function deleteLecture(lectureId, userId) {
     throw new Error("Lecture not found or unauthorized.");
   }
 
-  // 1. Delete linked document chunks
-  if (lecture.document_id) {
-    await deleteDocumentChunks(lecture.document_id).catch(() => {});
-    await supabase.from("documents").delete().eq("id", lecture.document_id).catch(() => {});
-  }
+  await cleanupLectureResources(lecture);
 
-  // 2. Delete file(s) from Supabase Storage
-  const segmentPaths = parseStorageSegments(lecture).map((s) => s.path).filter(Boolean);
-  if (segmentPaths.length > 0) {
-    await supabase.storage
-      .from("lecture-recordings")
-      .remove(segmentPaths)
-      .catch(() => {});
-  }
-
-  // 3. Delete from lectures table
   const { error: deleteErr } = await supabase
     .from("lectures")
     .delete()
-    .eq("id", lectureId);
+    .eq("id", lectureId)
+    .eq("user_id", String(userId));
 
   if (deleteErr) {
     throw new Error(`Failed to delete lecture: ${deleteErr.message}`);
   }
 
   return true;
+}
+
+/**
+ * Bulk delete lectures by IDs or age (olderThanDays) for the authenticated user
+ */
+export async function deleteLecturesBulk({ userId, lectureIds, olderThanDays }) {
+  const normalizedUserId = String(userId);
+  let query = supabase
+    .from("lectures")
+    .select("id, storage_path, document_id")
+    .eq("user_id", normalizedUserId);
+
+  if (Array.isArray(lectureIds) && lectureIds.length > 0) {
+    const uniqueIds = [...new Set(lectureIds.map((id) => String(id).trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      throw new Error("At least one valid lecture ID is required.");
+    }
+    query = query.in("id", uniqueIds);
+  } else if (olderThanDays !== undefined && olderThanDays !== null && Number.isFinite(Number(olderThanDays)) && Number(olderThanDays) >= 0) {
+    const cutoffIso = new Date(Date.now() - Number(olderThanDays) * 24 * 60 * 60 * 1000).toISOString();
+    query = query.lt("created_at", cutoffIso);
+  } else {
+    throw new Error("Either lectureIds or a non-negative olderThanDays value is required.");
+  }
+
+  const { data: lectures, error: fetchErr } = await query;
+  if (fetchErr) {
+    throw new Error(`Failed to find lectures to delete: ${fetchErr.message}`);
+  }
+
+  if (!lectures || lectures.length === 0) {
+    return { deletedCount: 0, deletedIds: [] };
+  }
+
+  await Promise.allSettled(lectures.map((lecture) => cleanupLectureResources(lecture)));
+
+  const matchedIds = lectures.map((l) => l.id);
+  const { error: deleteErr } = await supabase
+    .from("lectures")
+    .delete()
+    .in("id", matchedIds)
+    .eq("user_id", normalizedUserId);
+
+  if (deleteErr) {
+    throw new Error(`Failed to delete lectures: ${deleteErr.message}`);
+  }
+
+  return {
+    deletedCount: matchedIds.length,
+    deletedIds: matchedIds,
+  };
 }
 
 /**

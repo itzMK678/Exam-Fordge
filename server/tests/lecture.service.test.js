@@ -14,6 +14,7 @@ const {
   offsetTimestamp,
   combineSegmentAnalyses,
   getLectureUploadUrl,
+  deleteLecturesBulk,
 } = await import("../services/lecture.service.js");
 
 test("parseStorageSegments handles single path and sorts multi-segment JSON paths", () => {
@@ -102,5 +103,17 @@ test("getLectureUploadUrl rejects files exceeding configured Supabase limit", as
         mimeType: "audio/mpeg",
       }),
     /exceeds the configured Supabase upload limit/
+  );
+});
+
+test("deleteLecturesBulk rejects invalid or empty parameters", async () => {
+  await assert.rejects(
+    () => deleteLecturesBulk({ userId: "user-1", lectureIds: [] }),
+    /Either lectureIds or a non-negative olderThanDays value is required/
+  );
+
+  await assert.rejects(
+    () => deleteLecturesBulk({ userId: "user-1", olderThanDays: -1 }),
+    /Either lectureIds or a non-negative olderThanDays value is required/
   );
 });

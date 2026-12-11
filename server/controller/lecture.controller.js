@@ -7,6 +7,7 @@ import {
   getLectures,
   getLectureById,
   deleteLecture,
+  deleteLecturesBulk,
   retryLecture,
   chatWithLecture,
   generateLectureStudyMaterial,
@@ -180,6 +181,42 @@ export async function handleDeleteLecture(req, res, next) {
     return res.status(200).json({
       success: true,
       message: "Lecture and associated resources deleted successfully.",
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Bulk delete lectures by IDs or age
+ */
+export async function handleBulkDeleteLectures(req, res, next) {
+  try {
+    const userId = req.user?.id;
+    const { lectureIds, olderThanDays } = req.body || {};
+
+    const hasIds = Array.isArray(lectureIds) && lectureIds.length > 0;
+    const hasAge =
+      olderThanDays !== undefined &&
+      olderThanDays !== null &&
+      Number.isFinite(Number(olderThanDays)) &&
+      Number(olderThanDays) >= 0;
+
+    if (!hasIds && !hasAge) {
+      return res.status(400).json({
+        success: false,
+        message: "Provide non-empty lectureIds or a non-negative olderThanDays value.",
+      });
+    }
+
+    const result = await deleteLecturesBulk({ userId, lectureIds, olderThanDays });
+    return res.status(200).json({
+      success: true,
+      ...result,
+      message:
+        result.deletedCount === 0
+          ? "No matching lectures found to delete."
+          : `${result.deletedCount} lecture${result.deletedCount === 1 ? "" : "s"} deleted successfully.`,
     });
   } catch (err) {
     next(err);

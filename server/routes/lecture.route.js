@@ -7,6 +7,7 @@ import {
   handleListLectures,
   handleGetLecture,
   handleDeleteLecture,
+  handleBulkDeleteLectures,
   handleRetryLecture,
   handleLectureChat,
   handleGenerateStudyMaterial,
@@ -22,6 +23,7 @@ router.post("/process-storage", requireAuth, handleProcessStoredLecture);
 
 // Lecture listing & management
 router.get("/", requireAuth, handleListLectures);
+router.post("/bulk-delete", requireAuth, handleBulkDeleteLectures);
 router.get("/:id", requireAuth, handleGetLecture);
 router.delete("/:id", requireAuth, handleDeleteLecture);
 router.post("/:id/retry", requireAuth, handleRetryLecture);
